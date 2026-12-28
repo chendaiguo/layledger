@@ -338,8 +338,8 @@ function backup_split_sql(string $sql): array
     return $out;
 }
 
-/** 执行一份 LayLedger 备份 SQL；返回执行的语句数 */
-function backup_apply_sql(string $path, string $expectedDriver = ''): int
+/** 执行一份 LayLedger 备份 SQL；返回执行的语句数。$onProgress($done,$total) 可选 */
+function backup_apply_sql(string $path, string $expectedDriver = '', ?callable $onProgress = null): int
 {
     if (!is_file($path)) {
         throw new RuntimeException('备份文件不存在：' . basename($path));
@@ -364,6 +364,9 @@ function backup_apply_sql(string $path, string $expectedDriver = ''): int
     }
     $pdo = db();
     $done = 0;
+    $total = count($statements);
+    // 语句很多时不用每条都回调，约 80 次更新足够让进度条平滑推进
+    $step = max(1, (int)floor($total / 80));
     foreach ($statements as $stmt) {
         $stmt = trim($stmt);
         if ($stmt === '') {
@@ -378,11 +381,126 @@ function backup_apply_sql(string $path, string $expectedDriver = ''): int
             throw new RuntimeException('执行第 ' . ($done + 1) . ' 条 SQL 失败：' . $e->getMessage());
         }
         $done++;
+        if ($onProgress !== null && ($done === 1 || $done === $total || $done % $step === 0)) {
+            $onProgress($done, $total);
+        }
     }
     if ($done === 0) {
         throw new RuntimeException('备份文件里没有可执行的 SQL');
     }
     return $done;
+}
+
+/**
+ * 从指定备份恢复数据库。
+ * 与旧接口的区别：支持进度回调，流式恢复弹窗用它把真实执行进度推给前端。
+ * 成功返回恢复信息；失败抛出 RuntimeException（已尽量自动回滚并写操作日志）。
+ *
+ * @param callable|null $onProgress function(int $percent, string $stage, string $detail): void
+ */
+function backup_restore(int $id, int $uid, ?callable $onProgress = null): array
+{
+    $notify = static function (int $percent, string $stage, string $detail) use ($onProgress): void {
+        if ($onProgress === null) {
+            return;
+        }
+        try {
+            $onProgress(max(0, min(100, $percent)), $stage, $detail);
+        } catch (Throwable $ignored) {
+            // 进度输出失败不能影响真正的恢复流程
+        }
+    };
+
+    $notify(2, 'verify', '正在校验备份记录与 SQL 文件');
+    $b = backup_find($id);
+    if (!$b || ($b['status'] ?? '') !== 'success') {
+        throw new RuntimeException('备份记录不存在或备份失败，不能恢复');
+    }
+    $name = basename((string)$b['filename']);
+    if ($name === '' || !preg_match('/^[A-Za-z0-9_.-]+\.sql$/', $name)) {
+        throw new RuntimeException('备份文件名不合法');
+    }
+    $dir = backup_dir();
+    $path = $dir . '/' . $name;
+    $realPath = realpath($path);
+    $realDir = realpath($dir);
+    if (!$realPath || !$realDir || strpos($realPath, $realDir . DIRECTORY_SEPARATOR) !== 0 || !is_file($realPath)) {
+        throw new RuntimeException('备份文件已丢失，请重新备份后再恢复');
+    }
+
+    $driver = (string)db()->getAttribute(PDO::ATTR_DRIVER_NAME);
+
+    // 恢复会 DROP/CREATE 业务表，先自动留一份当前数据，失败时也能回退。
+    $notify(5, 'safety', '正在自动备份当前数据，完成后才开始覆盖');
+    try {
+        $safety = backup_create('pre', $uid);
+    } catch (Throwable $e) {
+        throw new RuntimeException('恢复前自动备份当前数据失败，已取消恢复：' . $e->getMessage());
+    }
+    $safetyName = (string)$safety['filename'];
+    $safetyPath = $dir . '/' . $safetyName;
+    $notify(15, 'restore', '恢复前备份已完成，开始执行恢复');
+
+    $done = 0;
+    $rollback = false;
+    $err = '';
+    try {
+        $done = backup_apply_sql($realPath, $driver, static function (int $doneNow, int $total) use ($notify): void {
+            $percent = 18 + (int)floor($doneNow / max(1, $total) * 70);
+            $notify($percent, 'sql', '已执行 ' . $doneNow . ' / ' . $total . ' 条 SQL');
+        });
+    } catch (Throwable $e) {
+        $err = $e->getMessage();
+        $notify(90, 'rollback', '恢复失败，正在用恢复前备份自动回滚');
+        try {
+            backup_apply_sql($safetyPath, $driver);
+            $rollback = true;
+        } catch (Throwable $e2) {
+            $err .= '；自动回滚也失败：' . $e2->getMessage();
+        }
+        try {
+            backup_record('pre', 'success', $safetyName, (int)$safety['size'], $uid,
+                '恢复失败后的回滚备份：' . $name);
+        } catch (Throwable $ignored) {
+        }
+        log_write('backup.restore.fail', 'backup', '数据库备份',
+            '恢复 ' . $name . ' 失败：' . $err . ($rollback ? '（已自动回滚）' : ''));
+        throw new RuntimeException('恢复失败：' . $err . ($rollback
+            ? '。已自动回滚到恢复前数据。'
+            : '。请立即检查数据，并可从备份列表恢复最近备份。'));
+    }
+
+    $notify(92, 'records', '正在补登备份记录并整理列表');
+    // 目标备份里的 ll_backup 会覆盖恢复前的记录。恢复成功后补登被恢复的备份本身
+    // 和“恢复前自动备份”，否则刚恢复的那条记录会从列表里消失。
+    try {
+        $chk = db()->prepare('SELECT COUNT(*) FROM ll_backup WHERE filename = ?');
+        $chk->execute([$name]);
+        if ((int)$chk->fetchColumn() === 0) {
+            $tid = backup_record((string)($b['type'] ?? 'manual'), 'success', $name, (int)($b['size'] ?? 0),
+                (int)($b['created_by'] ?? 0), (string)($b['note'] ?? ''));
+            if ($tid > 0 && !empty($b['created_at'])) {
+                db()->prepare('UPDATE ll_backup SET created_at = ? WHERE id = ?')
+                    ->execute([(string)$b['created_at'], $tid]);
+            }
+        }
+    } catch (Throwable $ignored) {
+    }
+    try {
+        backup_record('pre', 'success', $safetyName, (int)$safety['size'], $uid,
+            '恢复前自动备份：' . $name);
+    } catch (Throwable $ignored) {
+    }
+    log_write('backup.restore', 'backup', '数据库备份',
+        '从 ' . $name . ' 恢复，执行 ' . $done . ' 条 SQL；恢复前备份 ' . $safetyName);
+    $notify(100, 'done', '恢复完成，共执行 ' . $done . ' 条 SQL');
+
+    return [
+        'filename' => $name,
+        'statements' => $done,
+        'safety_filename' => $safetyName,
+        'safety_size_text' => (string)$safety['size_text'],
+    ];
 }
 
 /** 到点自动备份：没有守护进程，由登录/接口请求补跑；也可用 backup_cron.php 交给系统计划任务 */

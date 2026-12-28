@@ -1048,3 +1048,74 @@ body {
 #backupTable .ll-badge.backup-manual { background: #f4f1ff; color: #6f42c1; }
 #backupTable .ll-badge.backup-pre { background: #fff7e6; color: #b26a00; }
 .ll-table .ll-link.warn { color: #d97706; }
+
+/* ===== v3.1.6 数据库恢复进度弹窗 ===== */
+.ll-restore-dialog {
+  padding: 24px 26px 20px;
+  min-height: 190px;
+  background: var(--ll-top-bg);
+  color: var(--ll-text);
+}
+.ll-restore-head {
+  display: flex; align-items: center; gap: 9px;
+  font-size: 16px; font-weight: 600; color: var(--ll-text);
+}
+.ll-restore-head .layui-icon {
+  color: var(--ll-primary); font-size: 19px;
+}
+.ll-restore-file {
+  margin-top: 14px; padding: 9px 11px;
+  border: 1px solid var(--ll-border);
+  border-radius: 5px; background: #f7faff;
+  color: var(--ll-text-2); font-size: 12px;
+  word-break: break-all; line-height: 1.6;
+}
+.ll-restore-file b { color: var(--ll-text); font-weight: 600; }
+.ll-restore-track {
+  height: 12px; margin-top: 18px;
+  border-radius: 99px; overflow: hidden;
+  background: #eaf0f8; box-shadow: inset 0 1px 2px rgba(31, 50, 80, .06);
+}
+.ll-restore-fill {
+  position: relative; width: 0; height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #4d8bfd, #6ea5ff);
+  transition: width .28s ease;
+  overflow: hidden;
+}
+.ll-restore-fill::after {
+  content: ""; position: absolute; inset: 0;
+  background: linear-gradient(110deg, transparent 25%, rgba(255,255,255,.35) 45%, transparent 65%);
+  background-size: 220px 100%;
+  animation: ll-restore-shine 1.4s linear infinite;
+}
+@keyframes ll-restore-shine {
+  from { background-position: 220px 0; }
+  to { background-position: -220px 0; }
+}
+.ll-restore-meta {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  margin-top: 8px; font-size: 12px; color: var(--ll-muted);
+}
+.ll-restore-meta #llRestorePct {
+  color: var(--ll-primary); font-weight: 600; font-variant-numeric: tabular-nums;
+}
+.ll-restore-meta #llRestoreStage { text-align: right; color: var(--ll-text-2); }
+.ll-restore-detail {
+  margin-top: 12px; min-height: 34px;
+  padding: 9px 11px; border-radius: 4px;
+  background: #f8fafc; border: 1px dashed var(--ll-border-2);
+  font-size: 12px; line-height: 1.65; color: var(--ll-text-2);
+  word-break: break-all;
+}
+.ll-restore-elapsed {
+  margin-top: 12px; text-align: right;
+  font-size: 12px; color: var(--ll-muted);
+  font-variant-numeric: tabular-nums;
+}
+@media (max-width: 600px) {
+  .ll-restore-dialog { padding: 20px 18px 16px; }
+  .ll-restore-head { font-size: 15px; }
+  .ll-restore-meta { align-items: flex-start; }
+  .ll-restore-meta #llRestoreStage { max-width: 75%; }
+}

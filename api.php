@@ -1148,85 +1148,69 @@ guard_act($act);
             if (function_exists('set_time_limit')) {
                 @set_time_limit(0);
             }
+            @ignore_user_abort(true);
             $id = (int)inp('id', 0);
-            $b = backup_find($id);
-            if (!$b || ($b['status'] ?? '') !== 'success') {
-                fail('备份记录不存在或备份失败，不能恢复');
-            }
-            $name = basename((string)$b['filename']);
-            if ($name === '' || !preg_match('/^[A-Za-z0-9_.-]+\.sql$/', $name)) {
-                fail('备份文件名不合法');
-            }
-            $dir = backup_dir();
-            $path = $dir . '/' . $name;
-            $realPath = realpath($path);
-            $realDir = realpath($dir);
-            if (!$realPath || !$realDir || strpos($realPath, $realDir . DIRECTORY_SEPARATOR) !== 0 || !is_file($realPath)) {
-                fail('备份文件已丢失，请重新备份后再恢复');
-            }
-
             $uid = (int)(current_user()['id'] ?? 0);
-            $driver = (string)db()->getAttribute(PDO::ATTR_DRIVER_NAME);
             try {
-                // 恢复会 DROP/CREATE 业务表，先自动留一份当前数据，失败时也能回退。
-                $safety = backup_create('pre', $uid);
+                $d = backup_restore($id, $uid);
             } catch (Throwable $e) {
-                fail('恢复前自动备份当前数据失败，已取消恢复：' . $e->getMessage());
+                fail($e->getMessage());
             }
-            $safetyName = (string)$safety['filename'];
-            $safetyPath = $dir . '/' . $safetyName;
+            ok($d, '恢复完成');
+        }
 
-            $done = 0;
-            $rollback = false;
-            $err = '';
+        case 'backup.restore_stream': {
+            require_role(['admin']);
+            if (function_exists('set_time_limit')) {
+                @set_time_limit(0);
+            }
+            @ignore_user_abort(true);
+            $id = (int)inp('id', 0);
+            $uid = (int)(current_user()['id'] ?? 0);
+
+            // 流式输出 NDJSON：浏览器一边读一边更新进度条，不会等到整库恢复完才看到结果。
+            @ini_set('display_errors', '0');
+            @ini_set('output_buffering', '0');
+            @ini_set('zlib.output_compression', '0');
+            if (function_exists('apache_setenv')) {
+                @apache_setenv('no-gzip', '1');
+            }
+            while (ob_get_level() > 0) {
+                @ob_end_clean();
+            }
+            if (!headers_sent()) {
+                header('Content-Type: application/x-ndjson; charset=utf-8');
+                header('Cache-Control: no-cache, no-store, must-revalidate');
+                header('Pragma: no-cache');
+                header('X-Accel-Buffering: no');
+                header('X-Content-Type-Options: nosniff');
+            }
+            $emit = static function (array $event): void {
+                echo json_encode($event, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) . "\n";
+                if (ob_get_level() > 0) {
+                    @ob_flush();
+                }
+                @flush();
+            };
+            $emit(['type' => 'hello', 'at' => time()]);
+            // 部分 Apache/FPM 默认有 4KB 输出缓冲，先送一段空白，让第一条进度立刻到浏览器
+            echo str_repeat(' ', 4096) . "\n";
+            @flush();
+
             try {
-                $done = backup_apply_sql($realPath, $driver);
+                $d = backup_restore($id, $uid, static function (int $percent, string $stage, string $detail) use ($emit): void {
+                    $emit([
+                        'type' => 'progress',
+                        'percent' => $percent,
+                        'stage' => $stage,
+                        'detail' => $detail,
+                    ]);
+                });
+                $emit(['type' => 'result', 'data' => $d]);
             } catch (Throwable $e) {
-                $err = $e->getMessage();
-                try {
-                    backup_apply_sql($safetyPath, $driver);
-                    $rollback = true;
-                } catch (Throwable $e2) {
-                    $err .= '；自动回滚也失败：' . $e2->getMessage();
-                }
-                try {
-                    backup_record('pre', 'success', $safetyName, (int)$safety['size'], $uid,
-                        '恢复失败后的回滚备份：' . $name);
-                } catch (Throwable $ignored) {
-                }
-                log_write('backup.restore.fail', 'backup', '数据库备份',
-                    '恢复 ' . $name . ' 失败：' . $err . ($rollback ? '（已自动回滚）' : ''));
-                fail('恢复失败：' . $err . ($rollback ? '。已自动回滚到恢复前数据。' : '。请立即检查数据，并可从备份列表恢复最近备份。'));
+                $emit(['type' => 'error', 'msg' => $e->getMessage()]);
             }
-
-            // 目标备份里的 ll_backup 会覆盖恢复前的记录。恢复成功后补登被恢复的备份本身
-            // 和“恢复前自动备份”，否则刚恢复的那条记录会从列表里消失。
-            try {
-                $chk = db()->prepare('SELECT COUNT(*) FROM ll_backup WHERE filename = ?');
-                $chk->execute([$name]);
-                if ((int)$chk->fetchColumn() === 0) {
-                    $tid = backup_record((string)($b['type'] ?? 'manual'), 'success', $name, (int)($b['size'] ?? 0),
-                        (int)($b['created_by'] ?? 0), (string)($b['note'] ?? ''));
-                    if ($tid > 0 && !empty($b['created_at'])) {
-                        db()->prepare('UPDATE ll_backup SET created_at = ? WHERE id = ?')
-                            ->execute([(string)$b['created_at'], $tid]);
-                    }
-                }
-            } catch (Throwable $ignored) {
-            }
-            try {
-                backup_record('pre', 'success', $safetyName, (int)$safety['size'], $uid,
-                    '恢复前自动备份：' . $name);
-            } catch (Throwable $ignored) {
-            }
-            log_write('backup.restore', 'backup', '数据库备份',
-                '从 ' . $name . ' 恢复，执行 ' . $done . ' 条 SQL；恢复前备份 ' . $safetyName);
-            ok([
-                'filename' => $name,
-                'statements' => $done,
-                'safety_filename' => $safetyName,
-                'safety_size_text' => (string)$safety['size_text'],
-            ], '恢复完成');
+            exit;
         }
 
         case 'backup.delete': {

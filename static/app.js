@@ -238,8 +238,27 @@ layui.use(['layer'], function () {
 
   var REMEMBER_USER = 'll_remember_user';
   var REMEMBER_ON   = 'll_remember_on';
+  var LOGIN_CAPTCHA = $('#ll-login').getAttribute('data-captcha') !== '0';
+
+  function applyLoginCaptcha(enabled) {
+    LOGIN_CAPTCHA = !!enabled;
+    var row = $('#loginCaptchaRow');
+    if (row) row.style.display = LOGIN_CAPTCHA ? '' : 'none';
+    var input = $('#loginCaptcha');
+    if (input) input.value = '';
+    var img = $('#loginCaptchaImg');
+    if (LOGIN_CAPTCHA) {
+      if (img) {
+        img.style.display = '';
+        refreshCaptcha();
+      }
+    } else if (img) {
+      img.removeAttribute('src');
+    }
+  }
 
   function refreshCaptcha() {
+    if (!LOGIN_CAPTCHA) return;
     var img = $('#loginCaptchaImg');
     if (img) img.src = 'api.php?act=captcha&t=' + Date.now();
     var input = $('#loginCaptcha');
@@ -252,7 +271,7 @@ layui.use(['layer'], function () {
     $('#loginRemember').checked = (on === null) ? true : (on === '1');
     if (saved && $('#loginRemember').checked) $('#loginUser').value = saved;
     $('#loginPass').value = '';
-    refreshCaptcha();
+    applyLoginCaptcha(LOGIN_CAPTCHA);
   }
 
   function doLogin() {
@@ -260,8 +279,8 @@ layui.use(['layer'], function () {
     var p = $('#loginPass').value;
     var c = ($('#loginCaptcha').value || '').trim();
     if (!u || !p) { layer.msg('请输入账号和密码', { icon: 2 }); return; }
-    if (!c) { layer.msg('请输入图形验证码', { icon: 2 }); $('#loginCaptcha').focus(); return; }
-    api('login', { username: u, password: p, captcha: c }, function () {
+    if (LOGIN_CAPTCHA && !c) { layer.msg('请输入图形验证码', { icon: 2 }); $('#loginCaptcha').focus(); return; }
+    api('login', { username: u, password: p, captcha: LOGIN_CAPTCHA ? c : '' }, function () {
       // 只记住账号，密码从不落盘
       if ($('#loginRemember').checked) localStorage.setItem(REMEMBER_USER, u);
       else localStorage.removeItem(REMEMBER_USER);
@@ -272,13 +291,17 @@ layui.use(['layer'], function () {
     }, function (msg) {
       layer.msg(msg || '登录失败', { icon: 2, time: 3000 });
       refreshCaptcha();
-      $('#loginCaptcha').focus();
+      if (LOGIN_CAPTCHA) $('#loginCaptcha').focus();
     });
   }
 
   $('#loginBtn').addEventListener('click', doLogin);
   $('#loginCaptchaImg').addEventListener('click', refreshCaptcha);
-  $('#loginPass').addEventListener('keydown', function (e) { if (e.key === 'Enter') $('#loginCaptcha').focus(); });
+  $('#loginPass').addEventListener('keydown', function (e) {
+    if (e.key !== 'Enter') return;
+    if (LOGIN_CAPTCHA) $('#loginCaptcha').focus();
+    else doLogin();
+  });
   $('#loginCaptcha').addEventListener('keydown', function (e) { if (e.key === 'Enter') doLogin(); });
   $('#loginUser').addEventListener('keydown', function (e) { if (e.key === 'Enter') $('#loginPass').focus(); });
   $('#loginRemember').addEventListener('change', function () {
@@ -763,6 +786,193 @@ layui.use(['layer'], function () {
     return (bytes / 1024 / 1024).toFixed(1) + ' MB';
   }
 
+  /* ---------------- 数据库恢复进度 ---------------- */
+  function openRestoreProgress(fname) {
+    var width = Math.max(360, Math.min(560, (window.innerWidth || 800) - 36));
+    var html = '<div class="ll-restore-dialog">' +
+      '<div class="ll-restore-head"><i class="layui-icon layui-icon-loading layui-anim layui-anim-rotate layui-anim-loop"></i>' +
+      '<span>正在恢复数据库</span></div>' +
+      '<div class="ll-restore-file">备份文件：<b>' + esc(fname) + '</b></div>' +
+      '<div class="ll-restore-track"><div class="ll-restore-fill" id="llRestoreFill"></div></div>' +
+      '<div class="ll-restore-meta"><span id="llRestorePct">0%</span><span id="llRestoreStage">正在连接服务器…</span></div>' +
+      '<div class="ll-restore-detail" id="llRestoreDetail">恢复完成前请不要关闭或刷新页面。</div>' +
+      '<div class="ll-restore-elapsed" id="llRestoreElapsed">已用时 0 秒</div>' +
+      '</div>';
+    var idx = layer.open({
+      type: 1,
+      title: false,
+      content: html,
+      area: [width + 'px', 'auto'],
+      shade: 0.55,
+      shadeClose: false,
+      closeBtn: 0,
+      resize: false,
+      move: false
+    });
+    var started = Date.now();
+    var timer = setInterval(function () {
+      var el = document.getElementById('llRestoreElapsed');
+      if (el) el.textContent = '已用时 ' + Math.floor((Date.now() - started) / 1000) + ' 秒';
+    }, 1000);
+    var lastPct = 0;
+    return {
+      set: function (percent, stage, detail) {
+        var p = Math.max(lastPct, Math.min(100, Number(percent) || 0));
+        lastPct = p;
+        var fill = document.getElementById('llRestoreFill');
+        var pct = document.getElementById('llRestorePct');
+        var stageEl = document.getElementById('llRestoreStage');
+        var detailEl = document.getElementById('llRestoreDetail');
+        if (fill) fill.style.width = p + '%';
+        if (pct) pct.textContent = p + '%';
+        if (stageEl && stage) stageEl.textContent = stage;
+        if (detailEl && detail) detailEl.textContent = detail;
+      },
+      close: function () {
+        clearInterval(timer);
+        if (idx !== undefined && idx !== null) layer.close(idx);
+      }
+    };
+  }
+
+  function startBackupRestore(id, fname) {
+    if (S.restoring) return;
+    S.restoring = true;
+    var dlg = openRestoreProgress(fname);
+    var finished = false;
+    var timeoutTimer = null;
+
+    function finish() {
+      if (finished) return false;
+      finished = true;
+      if (timeoutTimer) clearTimeout(timeoutTimer);
+      dlg.close();
+      S.restoring = false;
+      return true;
+    }
+
+    function showError(msg) {
+      if (!finish()) return;
+      layer.alert('<div style="line-height:1.8">' + esc(msg || '恢复失败') +
+        '<br><br>建议刷新页面后检查数据；恢复前数据已尽量保留在备份列表中。</div>',
+        { icon: 2, title: '恢复失败', btn: ['刷新页面'], area: ['560px', 'auto'],
+          end: function () { location.reload(); } },
+        function (i) { layer.close(i); location.reload(); });
+    }
+
+    function showDone(d) {
+      if (!finish()) return;
+      d = d || {};
+      layer.alert(
+        '<div style="line-height:1.8">已从备份「<b>' + esc(d.filename || fname) + '</b>」恢复完成。<br>' +
+        '共执行 ' + (Number(d.statements) || 0) + ' 条 SQL。<br>' +
+        '恢复前数据已自动备份为：<br><code>' + esc(d.safety_filename || '') + '</code><br><br>' +
+        '页面即将刷新，请检查科目、期初余额和凭证是否正常。</div>',
+        { icon: 1, title: '恢复完成', btn: ['刷新页面'], area: ['560px', 'auto'],
+          end: function () { location.reload(); } },
+        function (i) { layer.close(i); location.reload(); }
+      );
+    }
+
+    function handleJson(r) {
+      if (!r) return showError('服务器没有返回有效结果');
+      if (r.code === 0) return showDone(r.data);
+      if (r.code === 401) {
+        if (finish()) showLogin();
+        return;
+      }
+      if (r.code === 423) {
+        if (finish()) showLock();
+        return;
+      }
+      showError(r.msg || '恢复失败');
+    }
+
+    function handleLine(line) {
+      line = String(line || '').trim();
+      if (!line || line.charAt(0) !== '{') return;
+      var ev;
+      try { ev = JSON.parse(line); } catch (e) { return; }
+      if (!ev || finished) return;
+      if (ev.type === 'progress') {
+        var stageText = {
+          verify: '正在校验备份',
+          safety: '正在自动备份',
+          restore: '正在准备恢复',
+          sql: '正在恢复数据',
+          rollback: '正在自动回滚',
+          records: '正在整理记录',
+          done: '恢复完成'
+        };
+        dlg.set(ev.percent, stageText[ev.stage] || '正在恢复', ev.detail);
+      } else if (ev.type === 'result') {
+        showDone(ev.data);
+      } else if (ev.type === 'error') {
+        showError(ev.msg || '恢复失败');
+      }
+    }
+
+    // 老浏览器没有流式读取能力时，退回普通 JSON 请求；进度弹窗仍会一直显示。
+    if (!window.fetch || !window.ReadableStream) {
+      api('backup.restore', { id: id }, showDone, showError, 900000);
+      return;
+    }
+
+    var controller = window.AbortController ? new AbortController() : null;
+    timeoutTimer = setTimeout(function () {
+      if (controller) {
+        try { controller.abort(); } catch (e) {}
+      }
+      showError('恢复请求超时（15 分钟）。如果服务器仍在执行，请稍后刷新页面检查数据，不要重复恢复。');
+    }, 900000);
+
+    fetch(API + '?act=backup.restore_stream', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json; charset=utf-8' },
+      body: JSON.stringify({ id: id }),
+      signal: controller ? controller.signal : undefined
+    }).then(function (resp) {
+      var ct = String(resp.headers.get('Content-Type') || '').toLowerCase();
+      if (ct.indexOf('application/x-ndjson') !== -1 && resp.body && resp.body.getReader) {
+        var reader = resp.body.getReader();
+        var decoder = new TextDecoder('utf-8');
+        var buffer = '';
+        var pump = function () {
+          return reader.read().then(function (chunk) {
+            if (finished) return;
+            if (chunk.done) {
+              if (buffer.trim()) handleLine(buffer);
+              if (!finished) showError('恢复连接提前结束，未能收到完整结果。请刷新页面检查数据。');
+              return;
+            }
+            buffer += decoder.decode(chunk.value, { stream: true });
+            var pos;
+            while ((pos = buffer.indexOf('\n')) >= 0) {
+              var line = buffer.slice(0, pos);
+              buffer = buffer.slice(pos + 1);
+              handleLine(line);
+              if (finished) return;
+            }
+            return pump();
+          });
+        };
+        return pump();
+      }
+      return resp.text().then(function (text) {
+        var r;
+        try { r = JSON.parse(text); } catch (e) { throw new Error('服务器返回格式不正确'); }
+        handleJson(r);
+      });
+    }).catch(function (err) {
+      if (err && err.name === 'AbortError') {
+        showError('恢复请求已中断。如果服务器仍在执行，请稍后刷新页面检查数据，不要重复恢复。');
+      } else {
+        showError((err && err.message) ? err.message : '无法连接服务器');
+      }
+    });
+  }
+
   function loadBackups(page) {
     if (page) S.backupPage = page;
     api('backup.list', { page: S.backupPage || 1, limit: S.backupLimit || 20 }, function (rows, res) {
@@ -827,28 +1037,7 @@ layui.use(['layer'], function () {
             { icon: 0, title: '恢复数据库', btn: ['确认恢复', '取消'], area: ['520px', 'auto'] },
             function (idx) {
               layer.close(idx);
-              if (S.restoring) return;
-              S.restoring = true;
-              var load = layer.load(1, { shade: .4 });
-              api('backup.restore', { id: id }, function (d) {
-                layer.close(load);
-                S.restoring = false;
-                layer.alert(
-                  '<div style="line-height:1.8">已从备份「<b>' + esc(d.filename || fname) + '</b>」恢复完成。<br>' +
-                  '恢复前数据已自动备份为：<br><code>' + esc(d.safety_filename || '') + '</code><br><br>' +
-                  '页面即将刷新，请检查科目、期初余额和凭证是否正常。</div>',
-                  { icon: 1, title: '恢复完成', btn: ['刷新页面'], area: ['560px', 'auto'],
-                    end: function () { location.reload(); } },
-                  function (i) { layer.close(i); location.reload(); }
-                );
-              }, function (msg) {
-                layer.close(load);
-                S.restoring = false;
-                layer.alert('<div style="line-height:1.8">' + esc(msg) + '<br><br>建议刷新页面后检查数据；恢复前数据已尽量保留在备份列表中。</div>',
-                  { icon: 2, title: '恢复失败', btn: ['刷新页面'], area: ['560px', 'auto'],
-                    end: function () { location.reload(); } },
-                  function (i) { layer.close(i); location.reload(); });
-              }, 300000);
+              startBackupRestore(id, fname);
             }
           );
         });
@@ -933,6 +1122,7 @@ layui.use(['layer'], function () {
       $('#popUser').textContent = uname + '（' + d.user.username + '）';
       $('#popRole').textContent = '权限：' + roleText(d.user.role);
 
+      applyLoginCaptcha(d.login_captcha !== 0);
       applyBranding(d);
       S.lockSeconds = (parseInt(d.lock_minutes, 10) || 10) * 60;
       startIdle();
@@ -977,7 +1167,7 @@ layui.use(['layer'], function () {
       area: ['420px', '260px'],
       shadeClose: true,
       content: '<div style="padding:20px 22px;line-height:1.9;font-size:13px;color:#5a616b">' +
-        '<div style="font-size:18px;font-weight:700;color:#24272e;margin-bottom:6px">LayLedger 莱账 <span style="font-size:12px;font-weight:400;color:#8a9099">v3.1.4</span></div>' +
+        '<div style="font-size:18px;font-weight:700;color:#24272e;margin-bottom:6px">LayLedger 莱账 <span style="font-size:12px;font-weight:400;color:#8a9099">v3.1.5</span></div>' +
         '<div>纯 PHP + MySQL + layui 的复式记账系统，零框架、零 Composer 依赖。</div>' +
         '<div>记账凭证 · 科目余额表 · 明细账 · 资产负债表 · 利润表 · 月结</div>' +
         '<div style="margin-top:10px;color:#8a9099">Copyright © 2026 · All rights reserved.</div>' +
@@ -1933,7 +2123,7 @@ layui.use(['layer'], function () {
       var st = d.voucher_stat || {};
       var b = S.branding || {};
       $('#homeMeta').innerHTML =
-        esc((b.title_prefix || 'LayLedger 莱账') + ' v3.1.4') + ' · ' + esc(b.company_name || '') +
+        esc((b.title_prefix || 'LayLedger 莱账') + ' v3.1.5') + ' · ' + esc(b.company_name || '') +
         '<br>当前会计期间 ' + esc(d.period) + ' · 本月已记账 ' + (st.posted || 0) + ' 张' +
         ' · 草稿 ' + (st.draft || 0) + ' 张 · 资产总额 ' + money(d.asset_total);
     });
@@ -3509,6 +3699,7 @@ layui.use(['layer'], function () {
         leader_uid: p.approval_leader_uid,
         threshold: money(th)
       };
+      applyLoginCaptcha(p.login_captcha === 1);
       applyBranding(p);
       S.lockSeconds = m * 60;
       S.tabMax = tm;

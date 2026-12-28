@@ -19,6 +19,13 @@ try {
     // 未安装数据库时保持默认
 }
 $me         = current_user();
+// 登录验证码开关：关闭后登录页直接隐藏验证码输入，不只是后端跳过校验
+$loginCaptcha = true;
+try {
+    $loginCaptcha = opt_get('login_captcha', '1') === '1';
+} catch (Throwable $e) {
+    // 未安装数据库时保持默认开启
+}
 ?>
 <!DOCTYPE html>
 <html lang="zh-CN">
@@ -27,12 +34,12 @@ $me         = current_user();
 <title><?= htmlspecialchars($titlePrefix, ENT_QUOTES, 'UTF-8') ?> · 复式记账系统</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="stylesheet" href="<?= $layuiCss ?>">
-<link rel="stylesheet" href="static/theme.css?v=27">
+<link rel="stylesheet" href="static/theme.css?v=29">
 </head>
 <body>
 
 <!-- 登录 -->
-<div class="ll-login" id="ll-login"<?= $me ? ' style="display:none"' : '' ?>>
+<div class="ll-login" id="ll-login" data-captcha="<?= $loginCaptcha ? '1' : '0' ?>"<?= $me ? ' style="display:none"' : '' ?>>
   <div class="ll-login-box">
     <div class="ll-login-brand">
       <b>LayLedger</b><span>莱账 · 复式记账</span>
@@ -40,9 +47,9 @@ $me         = current_user();
     <div class="ll-form">
       <input id="loginUser" class="layui-input" placeholder="账号" autocomplete="username">
       <input id="loginPass" type="password" class="layui-input" placeholder="密码" autocomplete="new-password">
-      <div class="ll-captcha-row">
+      <div class="ll-captcha-row" id="loginCaptchaRow"<?= $loginCaptcha ? '' : ' style="display:none"' ?>>
         <input id="loginCaptcha" class="layui-input" placeholder="图形验证码（4 位）" maxlength="4" autocomplete="off">
-        <img id="loginCaptchaImg" src="api.php?act=captcha" alt="验证码" title="看不清？点击换一张">
+        <img id="loginCaptchaImg"<?= $loginCaptcha ? ' src="api.php?act=captcha"' : '' ?> alt="验证码" title="看不清？点击换一张">
       </div>
       <label class="ll-remember"><input type="checkbox" id="loginRemember" checked><span>记住账号（只记账号，密码每次都要输入）</span></label>
       <button class="layui-btn layui-btn-fluid ll-btn-main" id="loginBtn">登 录</button>
@@ -478,7 +485,7 @@ $me         = current_user();
                 <span class="ll-muted" id="backupLastAuto">尚未执行自动备份</span>
               </div>
               <div class="ll-hint">网页没有常驻进程：到点后会在下一次登录或操作时补跑；要严格准点，用 Windows 任务计划程序或 Linux cron 调用站点根目录的 <code>backup_cron.php</code>。备份文件保存在 <code>uploads/backups/</code>，已通过 .htaccess 禁止直接下载，只能从本页走管理员接口下载。</div>
-              <div class="ll-hint">「恢复」会用所选备份覆盖当前数据库中的全部数据；执行前系统会先自动备份当前数据，恢复失败时会尽量自动回滚。恢复完成后页面会自动刷新。</div>
+              <div class="ll-hint">「恢复」会用所选备份覆盖当前数据库中的全部数据；点击恢复后会弹出进度窗，显示自动备份、SQL 执行条数和百分比，完成后才显示恢复结果并刷新页面。执行前系统会先自动备份当前数据，恢复失败时会尽量自动回滚。</div>
               <div id="backupTable" class="ll-table-wrap"></div>
               <div class="ll-pager" id="backupPager"></div>
             </div>
@@ -621,7 +628,7 @@ $me         = current_user();
       <span class="ll-foot-dot">·</span>
       <span id="footCopyright">All rights reserved.</span>
       <span class="ll-foot-dot">·</span>
-      <span>Powered by LayLedger 莱账 v3.1.4</span>
+      <span>Powered by LayLedger 莱账 v3.1.6</span>
       </div>
       <div class="ll-foot-line ll-foot-beian" id="footBeian" style="display:none">
       <a id="footIcp" href="https://beian.miit.gov.cn/" target="_blank" rel="noopener" style="display:none"></a>
@@ -695,6 +702,6 @@ $me         = current_user();
 </div>
 
 <script src="<?= $layuiJs ?>"></script>
-<script src="static/app.js?v=27"></script>
+<script src="static/app.js?v=29"></script>
 </body>
 </html>
