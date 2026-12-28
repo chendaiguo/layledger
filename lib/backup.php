@@ -107,8 +107,8 @@ function backup_create_sql_for(string $table): string
 function backup_create(string $type = 'manual', int $uid = 0): array
 {
     backup_require_meta();
-    $type = $type === 'auto' ? 'auto' : 'manual';
-    $note = $type === 'auto' ? '每日自动备份' : '手动备份';
+    $type = in_array($type, ['auto', 'manual', 'pre'], true) ? $type : 'manual';
+    $note = $type === 'auto' ? '每日自动备份' : ($type === 'pre' ? '恢复前自动备份' : '手动备份');
     $pdo = db();
     $driver = $pdo->getAttribute(PDO::ATTR_DRIVER_NAME);
     $dir = backup_dir();
@@ -132,7 +132,8 @@ function backup_create(string $type = 'manual', int $uid = 0): array
         };
         $write("-- LayLedger 数据库备份\n");
         $write('-- 生成时间：' . date('Y-m-d H:i:s') . "\n");
-        $write('-- 备份类型：' . ($type === 'auto' ? '每日自动' : '手动') . "\n");
+        $write('-- 备份类型：' . ($type === 'auto' ? '每日自动' : ($type === 'pre' ? '恢复前自动' : '手动')) . "\n");
+        $write('-- 数据库驱动：' . $driver . "\n");
         if ($driver !== 'sqlite') {
             $write("SET NAMES utf8mb4;\n");
             $write("SET FOREIGN_KEY_CHECKS=0;\n\n");
@@ -188,7 +189,7 @@ function backup_create(string $type = 'manual', int $uid = 0): array
             'size' => $size,
             'size_text' => backup_size_text($size),
             'type' => $type,
-            'type_text' => $type === 'auto' ? '每日自动' : '手动',
+            'type_text' => $type === 'auto' ? '每日自动' : ($type === 'pre' ? '恢复前自动' : '手动'),
             'status' => 'success',
             'created_at' => date('Y-m-d H:i:s'),
             'note' => $note,
@@ -232,11 +233,11 @@ function backup_list(int $page, int $limit): array
             'size' => (int)$r['size'],
             'size_text' => backup_size_text((int)$r['size']),
             'type' => (string)$r['type'],
-            'type_text' => $r['type'] === 'auto' ? '每日自动' : '手动',
+            'type_text' => $r['type'] === 'auto' ? '每日自动' : ($r['type'] === 'pre' ? '恢复前自动' : '手动'),
             'status' => (string)$r['status'],
             'status_text' => $r['status'] === 'success' ? '成功' : '失败',
             'created_at' => (string)$r['created_at'],
-            'creator' => $r['type'] === 'auto' ? '系统计划' : ((string)$r['creator'] !== '' ? (string)$r['creator'] : '系统'),
+            'creator' => in_array((string)$r['type'], ['auto', 'pre'], true) ? '系统计划' : ((string)$r['creator'] !== '' ? (string)$r['creator'] : '系统'),
             'note' => (string)$r['note'],
             'error' => (string)$r['error'],
             'exists' => $exists,
@@ -251,6 +252,137 @@ function backup_find(int $id): ?array
     $st->execute([$id]);
     $r = $st->fetch();
     return $r ?: null;
+}
+
+/**
+ * 把备份 SQL 拆成单条语句。
+ * 不能简单 explode(';')：摘要、备注、文件名里都可能带分号。
+ */
+function backup_split_sql(string $sql): array
+{
+    $out = [];
+    $buf = '';
+    $len = strlen($sql);
+    $quote = null;
+    $lineComment = false;
+    $blockComment = false;
+
+    for ($i = 0; $i < $len; $i++) {
+        $ch = $sql[$i];
+        $next = $i + 1 < $len ? $sql[$i + 1] : '';
+
+        if ($lineComment) {
+            if ($ch === "\n") {
+                $lineComment = false;
+                $buf .= "\n";
+            }
+            continue;
+        }
+        if ($blockComment) {
+            if ($ch === '*' && $next === '/') {
+                $blockComment = false;
+                $i++;
+            }
+            continue;
+        }
+        if ($quote !== null) {
+            $buf .= $ch;
+            if ($ch === '\\' && $quote !== '`') {
+                if ($i + 1 < $len) {
+                    $buf .= $sql[++$i];
+                }
+                continue;
+            }
+            if ($ch === $quote) {
+                if ($i + 1 < $len && $sql[$i + 1] === $quote) {
+                    $buf .= $sql[++$i];
+                } else {
+                    $quote = null;
+                }
+            }
+            continue;
+        }
+
+        if ($ch === "'" || $ch === '"' || $ch === '`') {
+            $quote = $ch;
+            $buf .= $ch;
+            continue;
+        }
+        if ($ch === '-' && $next === '-') {
+            $prev = $i > 0 ? $sql[$i - 1] : "\n";
+            if ($i === 0 || $prev === "\n" || $prev === "\r" || ctype_space($prev)) {
+                $lineComment = true;
+                $i++;
+                continue;
+            }
+        }
+        if ($ch === '/' && $next === '*') {
+            $blockComment = true;
+            $i++;
+            continue;
+        }
+        if ($ch === ';') {
+            $one = trim($buf);
+            if ($one !== '') {
+                $out[] = $one;
+            }
+            $buf = '';
+            continue;
+        }
+        $buf .= $ch;
+    }
+    $one = trim($buf);
+    if ($one !== '') {
+        $out[] = $one;
+    }
+    return $out;
+}
+
+/** 执行一份 LayLedger 备份 SQL；返回执行的语句数 */
+function backup_apply_sql(string $path, string $expectedDriver = ''): int
+{
+    if (!is_file($path)) {
+        throw new RuntimeException('备份文件不存在：' . basename($path));
+    }
+    $sql = @file_get_contents($path);
+    if ($sql === false || trim($sql) === '') {
+        throw new RuntimeException('备份文件为空或无法读取');
+    }
+    $head = substr($sql, 0, 4096);
+    if (strpos($head, '-- LayLedger 数据库备份') !== 0) {
+        throw new RuntimeException('不是 LayLedger 生成的备份文件，已拒绝恢复');
+    }
+    if ($expectedDriver !== '' && preg_match('/^--\s*数据库驱动：([A-Za-z0-9_]+)\s*$/m', $head, $m)) {
+        if (strtolower($m[1]) !== strtolower($expectedDriver)) {
+            throw new RuntimeException('备份文件来自 ' . $m[1] . ' 数据库，不能恢复到当前 ' . $expectedDriver . ' 数据库');
+        }
+    }
+
+    $statements = backup_split_sql($sql);
+    if (!$statements) {
+        throw new RuntimeException('备份文件里没有可执行的 SQL');
+    }
+    $pdo = db();
+    $done = 0;
+    foreach ($statements as $stmt) {
+        $stmt = trim($stmt);
+        if ($stmt === '') {
+            continue;
+        }
+        if (!preg_match('/^(?:SET|DROP\s+TABLE|CREATE\s+TABLE|INSERT\s+INTO|LOCK\s+TABLES|UNLOCK\s+TABLES|ALTER\s+TABLE)\b/i', $stmt)) {
+            throw new RuntimeException('备份文件包含不支持的语句，已停止恢复：' . mb_substr($stmt, 0, 80));
+        }
+        try {
+            $pdo->exec($stmt);
+        } catch (Throwable $e) {
+            throw new RuntimeException('执行第 ' . ($done + 1) . ' 条 SQL 失败：' . $e->getMessage());
+        }
+        $done++;
+    }
+    if ($done === 0) {
+        throw new RuntimeException('备份文件里没有可执行的 SQL');
+    }
+    return $done;
 }
 
 /** 到点自动备份：没有守护进程，由登录/接口请求补跑；也可用 backup_cron.php 交给系统计划任务 */

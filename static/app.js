@@ -20,6 +20,7 @@ layui.use(['layer'], function () {
     tabs: [],
     locked: false,
     lockSeconds: 600,
+    tabMax: 8,
     branding: null,
     perms: [],
     acts: [],
@@ -33,13 +34,24 @@ layui.use(['layer'], function () {
     v: { id: 0, status: 'draft', canEdit: true, approval: 'none', approver: '',
          approvalRoute: '', approvalSteps: [], approvalStep: null,
          canApprove: false, canWithdraw: false, canSubmit: false, canUnapprove: false, mine: false },
+    accountPage: 1,
+    accountLimit: 20,
+    openingPage: 1,
+    openingLimit: 20,
+    openingTotals: { debit: 0, credit: 0 },
+    openingBase: {},
     vPage: 1,
     vLimit: 20,
     detailPage: 1,
     detailLimit: 20,
+    periodPage: 1,
+    periodLimit: 20,
+    logPage: 1,
+    logLimit: 20,
     backupPage: 1,
     backupLimit: 20,
-    pageSizes: { voucher: 20, detail: 20, backup: 20 },
+    restoring: false,
+    pageSizes: { account: 20, opening: 20, voucher: 20, detail: 20, period: 20, log: 20, backup: 20 },
     approvalTodos: []
   };
 
@@ -700,6 +712,7 @@ layui.use(['layer'], function () {
     if (!canMenu('logs')) return;
     var payload = {
       page: S.logPage || 1,
+      limit: S.logLimit || 20,
       user: $('#logUser').value,
       category: $('#logCat').value,
       from: $('#logFrom').value,
@@ -708,6 +721,7 @@ layui.use(['layer'], function () {
     };
     api('log.list', payload, function (d) {
       S.logPage = d.page || 1;
+      S.logLimit = d.limit || S.logLimit || 20;
       fillLogUsers(d.users);
       var rows = d.rows || [];
       var html = '<table class="ll-table"><thead><tr>' +
@@ -733,7 +747,7 @@ layui.use(['layer'], function () {
       $('#logTable').innerHTML = html;
 
       var pages = d.pages || 1;
-      $('#logPager').innerHTML = pagerHtml(d.page, pages, d.total || 0, '条日志', 20);
+      $('#logPager').innerHTML = pagerHtml(d.page, pages, d.total || 0, '条日志', S.logLimit);
       bindPager($('#logPager'), pages, function (p) {
         S.logPage = p;
         loadLogs();
@@ -767,14 +781,15 @@ layui.use(['layer'], function () {
         '<th>文件名</th><th style="width:90px" class="num">大小</th>' +
         '<th style="width:80px" class="center">状态</th>' +
         '<th style="width:90px" class="center">操作人</th>' +
-        '<th style="width:120px" class="center">操作</th></tr></thead><tbody>';
+        '<th style="width:165px" class="center">操作</th></tr></thead><tbody>';
       (rows || []).forEach(function (r) {
         var statusCls = r.status === 'success' ? 'backup-success' : 'backup-failed';
-        var typeCls = r.type === 'auto' ? 'backup-auto' : 'backup-manual';
+        var typeCls = r.type === 'auto' ? 'backup-auto' : (r.type === 'pre' ? 'backup-pre' : 'backup-manual');
         var tip = r.error ? ' title="' + esc(r.error) + '"' : '';
         var ops = '';
         if (r.status === 'success' && r.exists) {
-          ops += '<a class="ll-link" data-dl="' + r.id + '">下载</a>';
+          ops += '<a class="ll-link" data-dl="' + r.id + '">下载</a>' +
+            '<a class="ll-link warn" data-restore="' + r.id + '">恢复</a>';
         } else if (r.status === 'success' && !r.exists) {
           ops += '<span class="ll-sub">文件丢失</span>';
         }
@@ -799,6 +814,43 @@ layui.use(['layer'], function () {
       $('#backupTable').querySelectorAll('[data-dl]').forEach(function (el) {
         el.addEventListener('click', function () {
           window.location.href = 'api.php?act=backup.download&id=' + encodeURIComponent(el.getAttribute('data-dl'));
+        });
+      });
+      $('#backupTable').querySelectorAll('[data-restore]').forEach(function (el) {
+        el.addEventListener('click', function () {
+          var id = Number(el.getAttribute('data-restore'));
+          var row = (rows || []).filter(function (x) { return Number(x.id) === id; })[0] || {};
+          var fname = row.filename || ('#' + id);
+          layer.confirm(
+            '<div style="line-height:1.8">恢复会用备份「<b>' + esc(fname) + '</b>」覆盖当前数据库中的全部数据（账号、科目、期初、凭证、设置等）。<br><br>' +
+            '<b style="color:#d97706">执行前系统会先自动备份当前数据；恢复过程中请不要关闭页面。</b><br>确定继续恢复吗？</div>',
+            { icon: 0, title: '恢复数据库', btn: ['确认恢复', '取消'], area: ['520px', 'auto'] },
+            function (idx) {
+              layer.close(idx);
+              if (S.restoring) return;
+              S.restoring = true;
+              var load = layer.load(1, { shade: .4 });
+              api('backup.restore', { id: id }, function (d) {
+                layer.close(load);
+                S.restoring = false;
+                layer.alert(
+                  '<div style="line-height:1.8">已从备份「<b>' + esc(d.filename || fname) + '</b>」恢复完成。<br>' +
+                  '恢复前数据已自动备份为：<br><code>' + esc(d.safety_filename || '') + '</code><br><br>' +
+                  '页面即将刷新，请检查科目、期初余额和凭证是否正常。</div>',
+                  { icon: 1, title: '恢复完成', btn: ['刷新页面'], area: ['560px', 'auto'],
+                    end: function () { location.reload(); } },
+                  function (i) { layer.close(i); location.reload(); }
+                );
+              }, function (msg) {
+                layer.close(load);
+                S.restoring = false;
+                layer.alert('<div style="line-height:1.8">' + esc(msg) + '<br><br>建议刷新页面后检查数据；恢复前数据已尽量保留在备份列表中。</div>',
+                  { icon: 2, title: '恢复失败', btn: ['刷新页面'], area: ['560px', 'auto'],
+                    end: function () { location.reload(); } },
+                  function (i) { layer.close(i); location.reload(); });
+              }, 300000);
+            }
+          );
         });
       });
       $('#backupTable').querySelectorAll('[data-del]').forEach(function (el) {
@@ -864,8 +916,13 @@ layui.use(['layer'], function () {
       S.acts = d.acts || [];
       S.approval = d.approval || S.approval;
       S.pageSizes = d.page_sizes || S.pageSizes;
+      S.tabMax = Math.max(3, Math.min(20, parseInt(d.tab_max, 10) || 8));
+      S.accountLimit = Math.max(5, Math.min(100, parseInt(S.pageSizes.account, 10) || 20));
+      S.openingLimit = Math.max(5, Math.min(100, parseInt(S.pageSizes.opening, 10) || 20));
       S.vLimit = Math.max(5, Math.min(100, parseInt(S.pageSizes.voucher, 10) || 20));
       S.detailLimit = Math.max(5, Math.min(100, parseInt(S.pageSizes.detail, 10) || 20));
+      S.periodLimit = Math.max(5, Math.min(100, parseInt(S.pageSizes.period, 10) || 20));
+      S.logLimit = Math.max(5, Math.min(100, parseInt(S.pageSizes.log, 10) || 20));
       S.backupLimit = Math.max(5, Math.min(100, parseInt(S.pageSizes.backup, 10) || 20));
       S.periods = d.periods || [];
       S.period = d.current_period || (S.periods[0] ? S.periods[0].period : '');
@@ -920,7 +977,7 @@ layui.use(['layer'], function () {
       area: ['420px', '260px'],
       shadeClose: true,
       content: '<div style="padding:20px 22px;line-height:1.9;font-size:13px;color:#5a616b">' +
-        '<div style="font-size:18px;font-weight:700;color:#24272e;margin-bottom:6px">LayLedger 莱账 <span style="font-size:12px;font-weight:400;color:#8a9099">v3.1.1</span></div>' +
+        '<div style="font-size:18px;font-weight:700;color:#24272e;margin-bottom:6px">LayLedger 莱账 <span style="font-size:12px;font-weight:400;color:#8a9099">v3.1.4</span></div>' +
         '<div>纯 PHP + MySQL + layui 的复式记账系统，零框架、零 Composer 依赖。</div>' +
         '<div>记账凭证 · 科目余额表 · 明细账 · 资产负债表 · 利润表 · 月结</div>' +
         '<div style="margin-top:10px;color:#8a9099">Copyright © 2026 · All rights reserved.</div>' +
@@ -1680,6 +1737,10 @@ layui.use(['layer'], function () {
     if (document.body.clientWidth <= 1024) {
       $('#ll-app').classList.remove('side-open');
     }
+    if (S.tabs.indexOf(k) === -1 && S.tabs.length >= S.tabMax) {
+      layer.msg('当前已打开 ' + S.tabs.length + ' 个标签页，上限为 ' + S.tabMax + ' 个，请先关闭不需要的标签页再打开', { icon: 2, time: 4000 });
+      return;
+    }
     S.tab = k;
     if (S.tabs.indexOf(k) === -1) S.tabs.push(k);
     if (!fromHistory) pushHistory(k);
@@ -1872,7 +1933,7 @@ layui.use(['layer'], function () {
       var st = d.voucher_stat || {};
       var b = S.branding || {};
       $('#homeMeta').innerHTML =
-        esc((b.title_prefix || 'LayLedger 莱账') + ' v3.1.1') + ' · ' + esc(b.company_name || '') +
+        esc((b.title_prefix || 'LayLedger 莱账') + ' v3.1.4') + ' · ' + esc(b.company_name || '') +
         '<br>当前会计期间 ' + esc(d.period) + ' · 本月已记账 ' + (st.posted || 0) + ' 张' +
         ' · 草稿 ' + (st.draft || 0) + ' 张 · 资产总额 ' + money(d.asset_total);
     });
@@ -2862,7 +2923,12 @@ layui.use(['layer'], function () {
   }
 
   function renderAccounts() {
-    var rows = S.accounts.map(function (a) {
+    var total = S.accounts.length;
+    var pages = Math.max(1, Math.ceil(total / S.accountLimit));
+    S.accountPage = Math.max(1, Math.min(S.accountPage, pages));
+    var from = (S.accountPage - 1) * S.accountLimit;
+    var pageRows = S.accounts.slice(from, from + S.accountLimit);
+    var rows = pageRows.map(function (a) {
       return '<tr><td>' + esc(a.code) + '</td><td>' + esc(a.name) + '</td>' +
         '<td class="center">' + esc(a.type_text) + '</td>' +
         '<td class="center">' + esc(a.direction_text) + '</td>' +
@@ -2871,12 +2937,16 @@ layui.use(['layer'], function () {
         '<td class="center"><a class="ll-link" data-edit="' + a.id + '">编辑</a>' +
         '<a class="ll-link danger" data-delacc="' + a.id + '">删除</a></td></tr>';
     }).join('');
+    if (!rows) rows = '<tr><td colspan="7" class="ll-empty">还没有会计科目，点右上角「新增科目」开始</td></tr>';
 
     $('#accountList').innerHTML = '<table class="ll-table"><thead><tr>' +
       '<th style="width:110px">科目编码</th><th>科目名称</th><th style="width:100px" class="center">类型</th>' +
       '<th style="width:70px" class="center">方向</th><th style="width:130px" class="num">期初余额</th>' +
       '<th style="width:80px" class="center">状态</th><th style="width:120px" class="center">操作</th>' +
       '</tr></thead><tbody>' + rows + '</tbody></table>';
+
+    $('#accountPager').innerHTML = pagerHtml(S.accountPage, pages, total, '个科目', S.accountLimit);
+    bindPager($('#accountPager'), pages, function (p) { S.accountPage = p; renderAccounts(); });
 
     $('#accountList').querySelectorAll('[data-edit]').forEach(function (el) {
       el.addEventListener('click', function () { accountDialog(Number(el.getAttribute('data-edit'))); });
@@ -2893,10 +2963,22 @@ layui.use(['layer'], function () {
   }
 
   /* ---------------- 期初余额 ---------------- */
-  function loadOpening() {
+  function loadOpening(page) {
+    if (page) S.openingPage = page;
     $('#btnSaveOpening').disabled = !canAct('opening.edit');
     $('#btnSaveOpening').title = canAct('opening.edit') ? '' : '当前账号没有「编辑期初」权限';
-    api('opening.list', {}, function (d) {
+    api('opening.list', { page: S.openingPage, limit: S.openingLimit }, function (d) {
+      S.openingPage = Math.max(1, parseInt(d.page, 10) || 1);
+      S.openingLimit = Math.max(5, Math.min(100, parseInt(d.limit, 10) || S.openingLimit));
+      S.openingTotals = { debit: n(d.open_debit), credit: n(d.open_credit) };
+      S.openingBase = {};
+      (d.accounts || []).forEach(function (a) {
+        S.openingBase[a.id] = {
+          dir: Number(a.direction) === 2 ? 'credit' : 'debit',
+          value: n(a.opening)
+        };
+      });
+
       var rows = (d.accounts || []).map(function (a) {
         return '<tr data-id="' + a.id + '">' +
           '<td>' + esc(a.code) + '</td>' +
@@ -2908,12 +2990,17 @@ layui.use(['layer'], function () {
           '<td class="num">' + money(a.ytd_credit) + '</td>' +
           '</tr>';
       }).join('');
+      if (!rows) rows = '<tr><td colspan="7" class="ll-empty">还没有会计科目，请先到「基础档案 → 会计科目」新增</td></tr>';
 
       $('#openingTable').innerHTML = '<table class="ll-table"><thead><tr>' +
         '<th style="width:110px">科目编码</th><th>科目名称</th><th style="width:100px" class="center">类型</th>' +
         '<th style="width:60px" class="center">方向</th><th style="width:150px" class="num">期初余额</th>' +
         '<th style="width:130px" class="num">本年累计借方</th><th style="width:130px" class="num">本年累计贷方</th>' +
         '</tr></thead><tbody>' + rows + '</tbody><tfoot id="openingFoot"></tfoot></table>';
+
+      var pages = Math.max(1, parseInt(d.pages, 10) || 1);
+      $('#openingPager').innerHTML = pagerHtml(S.openingPage, pages, d.total, '个科目', S.openingLimit);
+      bindPager($('#openingPager'), pages, function (p) { loadOpening(p); });
 
       $('#openingTable').querySelectorAll('.ll-open-input').forEach(function (el) {
         el.addEventListener('input', recalcOpening);
@@ -2924,23 +3011,28 @@ layui.use(['layer'], function () {
   }
 
   function recalcOpening() {
-    var dr = 0, cr = 0;
+    // 分页后页面上只显示当前页，但合计必须是全部科目的合计：
+    // 以服务端返回的全量合计为基准，再加上当前页的修改差额。
+    var dr = S.openingTotals.debit, cr = S.openingTotals.credit;
     document.querySelectorAll('#openingTable .ll-open-input').forEach(function (el) {
+      var id = Number(el.getAttribute('data-id'));
+      var b = S.openingBase[id];
+      if (!b) return;
       var v = Math.round(n(el.value) * 100) / 100;
-      var isCredit = el.getAttribute('data-dir') === 'credit';
-      if (isCredit) { cr += v; } else { dr += v; }
+      var delta = Math.round((v - b.value) * 100) / 100;
+      if (b.dir === 'credit') { cr += delta; } else { dr += delta; }
     });
     dr = Math.round(dr * 100) / 100;
     cr = Math.round(cr * 100) / 100;
     var diff = Math.round((dr - cr) * 100) / 100;
     var ok = Math.abs(diff) < 0.005;
 
-    $('#openingHint').innerHTML = '填好后点「保存期初」。当前合计：借方 <b>' + money(dr) + '</b>，贷方 <b>' + money(cr) + '</b>，' +
+    $('#openingHint').innerHTML = '填好后点「保存期初」。当前合计（全部科目）：借方 <b>' + money(dr) + '</b>，贷方 <b>' + money(cr) + '</b>，' +
       (ok ? '<span class="ok">借贷平衡</span>' : '<span class="bad">账不平，差额 ' + money(diff) + '</span>');
 
     var foot = $('#openingFoot');
     if (foot) {
-      foot.innerHTML = '<tr class="total"><td colspan="4">合计</td>' +
+      foot.innerHTML = '<tr class="total"><td colspan="4">全部科目合计</td>' +
         '<td class="num">' + money(dr) + ' / ' + money(cr) + '</td>' +
         '<td colspan="2" class="num">' + (ok ? '借贷平衡' : '差额 ' + money(diff)) + '</td></tr>';
     }
@@ -2953,8 +3045,8 @@ layui.use(['layer'], function () {
     });
     if (!items.length) { layer.msg('请先加载科目', { icon: 2 }); return; }
     api('opening.save', { items: items }, function (d) {
-      layer.msg('期初余额已保存', { icon: 1 });
-      loadAccountsIntoState(function () { loadOpening(); });
+      layer.msg('期初余额已保存（当前页）', { icon: 1 });
+      loadAccountsIntoState(function () { loadOpening(S.openingPage); });
     });
   }
 
@@ -3181,13 +3273,16 @@ layui.use(['layer'], function () {
   $('#rProfitPeriod').addEventListener('change', loadProfit);
 
   /* ---------------- 期末处理 ---------------- */
-  function loadPeriods() {
+  function loadPeriods(page) {
+    if (page) S.periodPage = page;
     var canAdd = canAct('period.close');
     $('#btnAddPeriod').disabled = !canAdd;
     $('#btnAddPeriod').title = canAdd ? '' : '当前账号没有「期末结账」操作权限';
 
-    api('period.list', {}, function (rows) {
-      var html = (rows || []).map(function (r) {
+    api('period.list', { page: S.periodPage || 1, limit: S.periodLimit || 20 }, function (d) {
+      S.periodPage = d.page || 1;
+      S.periodLimit = d.limit || S.periodLimit || 20;
+      var html = (d.rows || []).map(function (r) {
         var ops = '';
         if (r.status === 'open' && canAct('period.close')) {
           ops = '<a class="ll-link" data-close="' + r.period + '">结账</a>';
@@ -3213,6 +3308,13 @@ layui.use(['layer'], function () {
         '<th style="width:90px" class="center">凭证数</th><th style="width:100px" class="center">状态</th>' +
         '<th style="width:180px" class="center">结账时间</th><th style="width:100px" class="center">操作</th>' +
         '</tr></thead><tbody>' + html + '</tbody></table>';
+
+      var pages = d.pages || 1;
+      $('#periodPager').innerHTML = pagerHtml(d.page, pages, d.total || 0, '个会计期间', S.periodLimit);
+      bindPager($('#periodPager'), pages, function (p) {
+        S.periodPage = p;
+        loadPeriods();
+      });
 
       $('#periodList').querySelectorAll('[data-close]').forEach(function (el) {
         el.addEventListener('click', function () {
@@ -3289,6 +3391,7 @@ layui.use(['layer'], function () {
           } else {
             layer.msg('会计期间 ' + d.period + ' 已存在（' + (d.status === 'closed' ? '已结账' : '未结账') + '），未重复创建', { icon: 1, time: 3000 });
           }
+          S.periodPage = 1;
           refreshPeriods(function () { loadPeriods(); });
         });
       }
@@ -3320,9 +3423,14 @@ layui.use(['layer'], function () {
       $('#setIcp').value = d.icp_no || '';
       $('#setPolice').value = d.police_no || '';
       $('#setLockMinutes').value = d.lock_minutes || 10;
+      $('#setTabMax').value = d.tab_max || 8;
       var ps = d.page_sizes || {};
+      $('#setPageSizeAccount').value = ps.account || 20;
+      $('#setPageSizeOpening').value = ps.opening || 20;
       $('#setPageSizeVoucher').value = ps.voucher || 20;
       $('#setPageSizeDetail').value = ps.detail || 20;
+      $('#setPageSizePeriod').value = ps.period || 20;
+      $('#setPageSizeLog').value = ps.log || 20;
       $('#setPageSizeBackup').value = ps.backup || 20;
       $('#setCaptcha').checked = (d.login_captcha !== 0);
       $('#setNoRule').value = d.voucher_no_rule || '{SEQ}';
@@ -3350,8 +3458,13 @@ layui.use(['layer'], function () {
       icp_no: $('#setIcp').value.trim(),
       police_no: $('#setPolice').value.trim(),
       lock_minutes: $('#setLockMinutes').value,
+      tab_max: $('#setTabMax').value,
+      page_size_account: $('#setPageSizeAccount').value,
+      page_size_opening: $('#setPageSizeOpening').value,
       page_size_voucher: $('#setPageSizeVoucher').value,
       page_size_detail: $('#setPageSizeDetail').value,
+      page_size_period: $('#setPageSizePeriod').value,
+      page_size_log: $('#setPageSizeLog').value,
       page_size_backup: $('#setPageSizeBackup').value,
       login_captcha: $('#setCaptcha').checked ? 1 : 0,
       voucher_no_rule: $('#setNoRule').value.trim(),
@@ -3363,11 +3476,21 @@ layui.use(['layer'], function () {
     if (!p.company_name) { layer.msg('公司名称不能为空', { icon: 2 }); return; }
     var m = parseInt(p.lock_minutes, 10);
     if (!(m >= 1 && m <= 120)) { layer.msg('锁屏空闲分钟数应在 1 ～ 120 之间', { icon: 2 }); return; }
+    var tm = parseInt(p.tab_max, 10);
+    if (!(tm >= 3 && tm <= 20)) { layer.msg('标签页数量上限应在 3 ～ 20 个之间', { icon: 2 }); return; }
+    var pa = parseInt(p.page_size_account, 10);
+    var po = parseInt(p.page_size_opening, 10);
     var pv = parseInt(p.page_size_voucher, 10);
     var pd = parseInt(p.page_size_detail, 10);
+    var pp = parseInt(p.page_size_period, 10);
+    var pl = parseInt(p.page_size_log, 10);
     var pb = parseInt(p.page_size_backup, 10);
+    if (!(pa >= 5 && pa <= 100)) { layer.msg('会计科目每页条数应在 5 ～ 100 之间', { icon: 2 }); return; }
+    if (!(po >= 5 && po <= 100)) { layer.msg('期初余额每页条数应在 5 ～ 100 之间', { icon: 2 }); return; }
     if (!(pv >= 5 && pv <= 100)) { layer.msg('凭证每页条数应在 5 ～ 100 之间', { icon: 2 }); return; }
     if (!(pd >= 5 && pd <= 100)) { layer.msg('明细账每页条数应在 5 ～ 100 之间', { icon: 2 }); return; }
+    if (!(pp >= 5 && pp <= 100)) { layer.msg('期末处理每页条数应在 5 ～ 100 之间', { icon: 2 }); return; }
+    if (!(pl >= 5 && pl <= 100)) { layer.msg('操作日志每页条数应在 5 ～ 100 之间', { icon: 2 }); return; }
     if (!(pb >= 5 && pb <= 100)) { layer.msg('备份列表每页条数应在 5 ～ 100 之间', { icon: 2 }); return; }
     if (!p.voucher_no_rule) { layer.msg('凭证号规则不能为空', { icon: 2 }); return; }
     if (p.voucher_no_rule.indexOf('{SEQ') === -1) { layer.msg('凭证号规则里必须包含流水段 {SEQ}', { icon: 2 }); return; }
@@ -3388,10 +3511,17 @@ layui.use(['layer'], function () {
       };
       applyBranding(p);
       S.lockSeconds = m * 60;
-      S.pageSizes = { voucher: pv, detail: pd, backup: pb };
+      S.tabMax = tm;
+      S.pageSizes = { account: pa, opening: po, voucher: pv, detail: pd, period: pp, log: pl, backup: pb };
+      S.accountLimit = pa;
+      S.openingLimit = po;
       S.vLimit = pv;
       S.detailLimit = pd;
+      S.periodLimit = pp;
+      S.logLimit = pl;
       S.backupLimit = pb;
+      if (S.tab === 'accounts' && S.accounts.length) renderAccounts();
+      if (S.tab === 'opening') loadOpening(1);
       lastActive = Date.now();
     });
   });

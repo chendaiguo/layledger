@@ -1046,3 +1046,5 @@ body {
 #backupTable .ll-badge.backup-failed { background: #fdecec; color: #c62828; }
 #backupTable .ll-badge.backup-auto { background: #eef4ff; color: #2f6bd8; }
 #backupTable .ll-badge.backup-manual { background: #f4f1ff; color: #6f42c1; }
+#backupTable .ll-badge.backup-pre { background: #fff7e6; color: #b26a00; }
+.ll-table .ll-link.warn { color: #d97706; }

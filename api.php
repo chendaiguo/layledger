@@ -174,11 +174,16 @@ guard_act($act);
                 'police_no'     => opt_get('police_no', ''),
                 'copyright_text'=> opt_get('copyright_text', 'All rights reserved.'),
                 'lock_minutes'  => (int)opt_get('lock_minutes', '10'),
+                'tab_max'       => max(3, min(20, (int)opt_get('tab_max', '8'))),
                 'login_captcha' => (int)opt_get('login_captcha', '1'),
                 'voucher_no_rule' => opt_get('voucher_no_rule', '{SEQ}'),
                 'page_sizes'    => [
+                    'account' => page_size_option('account'),
                     'voucher' => page_size_option('voucher'),
                     'detail'  => page_size_option('detail'),
+                    'opening' => page_size_option('opening'),
+                    'period'  => page_size_option('period'),
+                    'log'     => page_size_option('log'),
                     'backup'  => page_size_option('backup'),
                 ],
                 'approval'      => [
@@ -331,12 +336,26 @@ guard_act($act);
                     $oc += to_cents($r['opening']);
                 }
             }
+            // 列表分页：合计仍按全部科目计算，保存时只提交当前页的输入框
+            $page = max(1, (int)inp('page', 1));
+            $limit = min(100, max(5, (int)inp('limit', page_size_option('opening'))));
+            $total = count($rows);
+            $pages = max(1, (int)ceil($total / $limit));
+            if ($page > $pages) {
+                $page = $pages;
+            }
+            $offset = ($page - 1) * $limit;
+            $pageRows = array_slice($rows, $offset, $limit);
             ok([
                 'period'     => $period,
-                'accounts'   => $rows,
+                'accounts'   => $pageRows,
                 'open_debit' => fmt_cents($od),
                 'open_credit'=> fmt_cents($oc),
                 'balanced'   => ($od === $oc),
+                'total'      => $total,
+                'page'       => $page,
+                'pages'      => $pages,
+                'limit'      => $limit,
             ]);
         }
 
@@ -991,8 +1010,16 @@ guard_act($act);
         // ---------------- 期间 ----------------
         case 'period.list': {
             require_login();
+            $page = max(1, (int)inp('page', 1));
+            $limit = min(100, max(5, (int)inp('limit', page_size_option('period'))));
+            $total = (int)db()->query('SELECT COUNT(*) FROM ll_period')->fetchColumn();
+            $pages = max(1, (int)ceil($total / $limit));
+            if ($page > $pages) {
+                $page = $pages;
+            }
+            $offset = ($page - 1) * $limit;
             $rows = db()->query('SELECT p.*, (SELECT COUNT(*) FROM ll_voucher v WHERE v.period = p.period) AS voucher_count
-                FROM ll_period p ORDER BY p.period DESC')->fetchAll();
+                FROM ll_period p ORDER BY p.period DESC LIMIT ' . $limit . ' OFFSET ' . $offset)->fetchAll();
             $today = date('Y-m');
             $out = [];
             foreach ($rows as $r) {
@@ -1007,7 +1034,13 @@ guard_act($act);
                     'closed_at'     => $r['closed_at'],
                 ];
             }
-            ok($out);
+            ok([
+                'rows'  => $out,
+                'total' => $total,
+                'page'  => $page,
+                'pages' => $pages,
+                'limit' => $limit,
+            ]);
         }
 
         case 'period.create': {
@@ -1108,6 +1141,92 @@ guard_act($act);
             header('X-Content-Type-Options: nosniff');
             readfile($path);
             exit;
+        }
+
+        case 'backup.restore': {
+            require_role(['admin']);
+            if (function_exists('set_time_limit')) {
+                @set_time_limit(0);
+            }
+            $id = (int)inp('id', 0);
+            $b = backup_find($id);
+            if (!$b || ($b['status'] ?? '') !== 'success') {
+                fail('备份记录不存在或备份失败，不能恢复');
+            }
+            $name = basename((string)$b['filename']);
+            if ($name === '' || !preg_match('/^[A-Za-z0-9_.-]+\.sql$/', $name)) {
+                fail('备份文件名不合法');
+            }
+            $dir = backup_dir();
+            $path = $dir . '/' . $name;
+            $realPath = realpath($path);
+            $realDir = realpath($dir);
+            if (!$realPath || !$realDir || strpos($realPath, $realDir . DIRECTORY_SEPARATOR) !== 0 || !is_file($realPath)) {
+                fail('备份文件已丢失，请重新备份后再恢复');
+            }
+
+            $uid = (int)(current_user()['id'] ?? 0);
+            $driver = (string)db()->getAttribute(PDO::ATTR_DRIVER_NAME);
+            try {
+                // 恢复会 DROP/CREATE 业务表，先自动留一份当前数据，失败时也能回退。
+                $safety = backup_create('pre', $uid);
+            } catch (Throwable $e) {
+                fail('恢复前自动备份当前数据失败，已取消恢复：' . $e->getMessage());
+            }
+            $safetyName = (string)$safety['filename'];
+            $safetyPath = $dir . '/' . $safetyName;
+
+            $done = 0;
+            $rollback = false;
+            $err = '';
+            try {
+                $done = backup_apply_sql($realPath, $driver);
+            } catch (Throwable $e) {
+                $err = $e->getMessage();
+                try {
+                    backup_apply_sql($safetyPath, $driver);
+                    $rollback = true;
+                } catch (Throwable $e2) {
+                    $err .= '；自动回滚也失败：' . $e2->getMessage();
+                }
+                try {
+                    backup_record('pre', 'success', $safetyName, (int)$safety['size'], $uid,
+                        '恢复失败后的回滚备份：' . $name);
+                } catch (Throwable $ignored) {
+                }
+                log_write('backup.restore.fail', 'backup', '数据库备份',
+                    '恢复 ' . $name . ' 失败：' . $err . ($rollback ? '（已自动回滚）' : ''));
+                fail('恢复失败：' . $err . ($rollback ? '。已自动回滚到恢复前数据。' : '。请立即检查数据，并可从备份列表恢复最近备份。'));
+            }
+
+            // 目标备份里的 ll_backup 会覆盖恢复前的记录。恢复成功后补登被恢复的备份本身
+            // 和“恢复前自动备份”，否则刚恢复的那条记录会从列表里消失。
+            try {
+                $chk = db()->prepare('SELECT COUNT(*) FROM ll_backup WHERE filename = ?');
+                $chk->execute([$name]);
+                if ((int)$chk->fetchColumn() === 0) {
+                    $tid = backup_record((string)($b['type'] ?? 'manual'), 'success', $name, (int)($b['size'] ?? 0),
+                        (int)($b['created_by'] ?? 0), (string)($b['note'] ?? ''));
+                    if ($tid > 0 && !empty($b['created_at'])) {
+                        db()->prepare('UPDATE ll_backup SET created_at = ? WHERE id = ?')
+                            ->execute([(string)$b['created_at'], $tid]);
+                    }
+                }
+            } catch (Throwable $ignored) {
+            }
+            try {
+                backup_record('pre', 'success', $safetyName, (int)$safety['size'], $uid,
+                    '恢复前自动备份：' . $name);
+            } catch (Throwable $ignored) {
+            }
+            log_write('backup.restore', 'backup', '数据库备份',
+                '从 ' . $name . ' 恢复，执行 ' . $done . ' 条 SQL；恢复前备份 ' . $safetyName);
+            ok([
+                'filename' => $name,
+                'statements' => $done,
+                'safety_filename' => $safetyName,
+                'safety_size_text' => (string)$safety['size_text'],
+            ], '恢复完成');
         }
 
         case 'backup.delete': {
@@ -1218,8 +1337,17 @@ guard_act($act);
                 opt_set('lock_minutes', (string)$m);
             }
 
-            // 列表每页条数：凭证查询 / 明细账（5～100 条）
-            foreach (['voucher', 'detail', 'backup'] as $pk) {
+            $tm = inp('tab_max', null);
+            if ($tm !== null && $tm !== '') {
+                $n = (int)$tm;
+                if ($n < 3 || $n > 20) {
+                    fail('标签页数量上限应在 3 ～ 20 个之间');
+                }
+                opt_set('tab_max', (string)$n);
+            }
+
+            // 列表每页条数：会计科目 / 期初余额 / 凭证查询 / 明细账 / 期末处理 / 操作日志 / 数据库备份（5～100 条）
+            foreach (['account', 'opening', 'voucher', 'detail', 'period', 'log', 'backup'] as $pk) {
                 $pv = inp('page_size_' . $pk, null);
                 if ($pv === null || $pv === '') {
                     continue;
@@ -1381,7 +1509,7 @@ guard_act($act);
         case 'log.list': {
             require_login();
             $page = max(1, (int)inp('page', 1));
-            $size = 20;
+            $limit = min(100, max(5, (int)inp('limit', page_size_option('log'))));
             $where = [];
             $args  = [];
 
@@ -1416,11 +1544,11 @@ guard_act($act);
             $cst = db()->prepare('SELECT COUNT(*) FROM ll_log' . $ws);
             $cst->execute($args);
             $total = (int)$cst->fetchColumn();
-            $pages = max(1, (int)ceil($total / $size));
+            $pages = max(1, (int)ceil($total / $limit));
             if ($page > $pages) { $page = $pages; }
 
             $st = db()->prepare('SELECT id, user_id, username, real_name, category, action, target, detail, ip, created_at
-                                 FROM ll_log' . $ws . ' ORDER BY id DESC LIMIT ' . $size . ' OFFSET ' . (($page - 1) * $size));
+                                 FROM ll_log' . $ws . ' ORDER BY id DESC LIMIT ' . $limit . ' OFFSET ' . (($page - 1) * $limit));
             $st->execute($args);
             $rows = $st->fetchAll();
 
@@ -1431,6 +1559,7 @@ guard_act($act);
                 'total' => $total,
                 'page'  => $page,
                 'pages' => $pages,
+                'limit' => $limit,
                 'users' => $users,
             ]);
         }

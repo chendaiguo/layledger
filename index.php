@@ -27,7 +27,7 @@ $me         = current_user();
 <title><?= htmlspecialchars($titlePrefix, ENT_QUOTES, 'UTF-8') ?> · 复式记账系统</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="stylesheet" href="<?= $layuiCss ?>">
-<link rel="stylesheet" href="static/theme.css?v=24">
+<link rel="stylesheet" href="static/theme.css?v=27">
 </head>
 <body>
 
@@ -280,6 +280,7 @@ $me         = current_user();
             <div class="layui-card-body">
               <div class="ll-hint">科目编码决定报表归类顺序；已发生业务的科目只能改名、改期初，不能改编码和类型。</div>
               <div id="accountList" class="ll-table-wrap"></div>
+              <div class="ll-pager" id="accountPager"></div>
             </div>
           </div>
         </div>
@@ -296,6 +297,7 @@ $me         = current_user();
             <div class="layui-card-body">
               <div class="ll-hint" id="openingHint">按科目方向填写正数（负债、权益、收入类填贷方余额）。合计借方与合计贷方相等时，资产负债表才会计平。</div>
               <div id="openingTable" class="ll-table-wrap"></div>
+              <div class="ll-pager" id="openingPager"></div>
             </div>
           </div>
         </div>
@@ -371,6 +373,7 @@ $me         = current_user();
             <div class="layui-card-body">
               <div class="ll-hint">结账前请确认本期凭证已全部记账；结账后本期凭证不能再录入或修改，系统会自动建立下一个会计期间。点「新增会计期间」可选择任意年月：补建以前月份，或提前建好未来月份，新期间默认未结账。</div>
               <div id="periodList" class="ll-table-wrap"></div>
+              <div class="ll-pager" id="periodPager"></div>
             </div>
           </div>
         </div>
@@ -475,6 +478,7 @@ $me         = current_user();
                 <span class="ll-muted" id="backupLastAuto">尚未执行自动备份</span>
               </div>
               <div class="ll-hint">网页没有常驻进程：到点后会在下一次登录或操作时补跑；要严格准点，用 Windows 任务计划程序或 Linux cron 调用站点根目录的 <code>backup_cron.php</code>。备份文件保存在 <code>uploads/backups/</code>，已通过 .htaccess 禁止直接下载，只能从本页走管理员接口下载。</div>
+              <div class="ll-hint">「恢复」会用所选备份覆盖当前数据库中的全部数据；执行前系统会先自动备份当前数据，恢复失败时会尽量自动回滚。恢复完成后页面会自动刷新。</div>
               <div id="backupTable" class="ll-table-wrap"></div>
               <div class="ll-pager" id="backupPager"></div>
             </div>
@@ -557,7 +561,22 @@ $me         = current_user();
                 <input id="setLockMinutes" type="number" min="1" max="120" class="layui-input ll-w80" value="10">
                 <span class="ll-hint-inline">分钟无操作自动锁屏（1～120，默认 10）</span>
               </div>
+              <div class="ll-form-row">
+                <label>标签数量</label>
+                <input id="setTabMax" type="number" min="3" max="20" step="1" class="layui-input ll-w80" value="8">
+                <span class="ll-hint-inline">同时打开的标签页上限（3～20，默认 8）；超出时会提示先关闭不需要的标签页</span>
+              </div>
               <div class="ll-setting-divider"><span>列表显示</span></div>
+              <div class="ll-form-row">
+                <label>科目每页</label>
+                <input id="setPageSizeAccount" type="number" min="5" max="100" step="5" class="layui-input ll-w80" value="20">
+                <span class="ll-hint-inline">会计科目列表每页显示条数（5～100，默认 20）</span>
+              </div>
+              <div class="ll-form-row">
+                <label>期初每页</label>
+                <input id="setPageSizeOpening" type="number" min="5" max="100" step="5" class="layui-input ll-w80" value="20">
+                <span class="ll-hint-inline">期初余额列表每页显示条数（5～100，默认 20）</span>
+              </div>
               <div class="ll-form-row">
                 <label>凭证每页</label>
                 <input id="setPageSizeVoucher" type="number" min="5" max="100" step="5" class="layui-input ll-w80" value="20">
@@ -567,6 +586,16 @@ $me         = current_user();
                 <label>明细账每页</label>
                 <input id="setPageSizeDetail" type="number" min="5" max="100" step="5" class="layui-input ll-w80" value="20">
                 <span class="ll-hint-inline">明细账每页显示发生额行数（5～100，默认 20）</span>
+              </div>
+              <div class="ll-form-row">
+                <label>期末每页</label>
+                <input id="setPageSizePeriod" type="number" min="5" max="100" step="5" class="layui-input ll-w80" value="20">
+                <span class="ll-hint-inline">期末处理会计期间列表每页显示条数（5～100，默认 20）</span>
+              </div>
+              <div class="ll-form-row">
+                <label>日志每页</label>
+                <input id="setPageSizeLog" type="number" min="5" max="100" step="5" class="layui-input ll-w80" value="20">
+                <span class="ll-hint-inline">操作日志每页显示条数（5～100，默认 20）</span>
               </div>
               <div class="ll-form-row">
                 <label>备份每页</label>
@@ -592,7 +621,7 @@ $me         = current_user();
       <span class="ll-foot-dot">·</span>
       <span id="footCopyright">All rights reserved.</span>
       <span class="ll-foot-dot">·</span>
-      <span>Powered by LayLedger 莱账 v3.1.1</span>
+      <span>Powered by LayLedger 莱账 v3.1.4</span>
       </div>
       <div class="ll-foot-line ll-foot-beian" id="footBeian" style="display:none">
       <a id="footIcp" href="https://beian.miit.gov.cn/" target="_blank" rel="noopener" style="display:none"></a>
@@ -666,6 +695,6 @@ $me         = current_user();
 </div>
 
 <script src="<?= $layuiJs ?>"></script>
-<script src="static/app.js?v=24"></script>
+<script src="static/app.js?v=27"></script>
 </body>
 </html>
