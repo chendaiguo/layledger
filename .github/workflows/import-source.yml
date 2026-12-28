@@ -1,0 +1,52 @@
+name: Import LayLedger source
+on:
+  push:
+    paths:
+      - '.github/workflows/import-source.yml'
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download and import
+        run: |
+          set -e
+          curl -fL -o /tmp/layledger.zip https://aka.doubaocdn.com/s/FcPTUivLLf
+          rm -rf /tmp/layledger
+          mkdir -p /tmp/layledger
+          unzip -q /tmp/layledger.zip -d /tmp/layledger
+          rm -f /tmp/layledger/config.php
+          cp -a /tmp/layledger/. .
+          cat > .gitignore <<'EOF'
+          config.php
+          uploads/*
+          !uploads/README.txt
+          *.log
+          .DS_Store
+          EOF
+          cp -f /dev/null /tmp/none 2>/dev/null || true
+          cat > config.example.php <<'EOF'
+          <?php
+          return [
+              'db' => [
+                  'host' => '127.0.0.1',
+                  'port' => 3306,
+                  'name' => 'layledger',
+                  'user' => 'layledger',
+                  'pass' => '请填写数据库密码',
+                  'charset' => 'utf8mb4',
+              ],
+              'brand' => 'LayLedger',
+              'idle_timeout' => 3600,
+              'debug' => false,
+          ];
+          EOF
+          rm -f .github/workflows/import-source.yml
+          git config user.name 'LayLedger Bot'
+          git config user.email 'bot@users.noreply.github.com'
+          git add -A
+          git commit -m 'Import LayLedger v2.9 source and README' || true
+          git push
