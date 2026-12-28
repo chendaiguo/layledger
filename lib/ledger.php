@@ -1210,12 +1210,14 @@ function voucher_get(int $id): array
 }
 
 /** 明细账：某科目在某期间的连续账页 */
-function report_detail(int $accountId, string $period): array
+function report_detail(int $accountId, string $period, int $page = 1, int $limit = 20): array
 {
     $acc = account_by_id($accountId);
     if (!$acc) {
         fail('科目不存在');
     }
+    $limit = max(5, min(100, $limit));
+    $page  = max(1, $page);
 
     // 期初余额 = 启用期初 + 该期间之前的全部已记账发生额
     $st = db()->prepare("SELECT
@@ -1257,13 +1259,30 @@ function report_detail(int $accountId, string $period): array
         ];
     }
 
+    $totalRows = count($rows);
+    $pages = max(1, (int)ceil($totalRows / $limit));
+    if ($page > $pages) {
+        $page = $pages;
+    }
+    $offset = ($page - 1) * $limit;
+    $pageOpenDir = $open >= 0 ? '借' : '贷';
+    if ($offset > 0 && isset($rows[$offset - 1])) {
+        $pageOpenDir = $rows[$offset - 1]['direction'];
+    }
+
     return [
         'account'   => $acc['code'] . ' ' . $acc['name'],
         'account_id'=> $acc['id'],
         'period'    => $period,
         'opening'   => fmt_cents(abs($open)),
         'open_dir'  => $open >= 0 ? '借' : '贷',
-        'rows'      => $rows,
+        'page_opening' => $offset > 0 ? $rows[$offset - 1]['balance'] : fmt_cents(abs($open)),
+        'page_open_dir' => $pageOpenDir,
+        'rows'      => array_slice($rows, $offset, $limit),
+        'total'     => $totalRows,
+        'page'      => $page,
+        'pages'     => $pages,
+        'limit'     => $limit,
         'total_debit'  => fmt_cents($td),
         'total_credit' => fmt_cents($tc),
         'ending'    => fmt_cents(abs($bal)),

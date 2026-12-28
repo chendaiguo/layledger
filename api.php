@@ -6,6 +6,7 @@ declare(strict_types=1);
 
 require __DIR__ . '/lib/bootstrap.php';
 require __DIR__ . '/lib/ledger.php';
+require __DIR__ . '/lib/backup.php';
 
 $act = isset($_GET['act']) ? (string)$_GET['act'] : '';
 
@@ -21,6 +22,12 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST'
 }
 
 guard_act($act);
+
+    // 每日到点备份没有常驻进程：登录/任意接口请求时做一次轻量检查并补跑；
+    // 需要严格准点可让 Windows 计划任务/服务器 cron 调 backup_cron.php。
+    if (current_user()) {
+        backup_auto_tick();
+    }
 
     switch ($act) {
 
@@ -169,6 +176,11 @@ guard_act($act);
                 'lock_minutes'  => (int)opt_get('lock_minutes', '10'),
                 'login_captcha' => (int)opt_get('login_captcha', '1'),
                 'voucher_no_rule' => opt_get('voucher_no_rule', '{SEQ}'),
+                'page_sizes'    => [
+                    'voucher' => page_size_option('voucher'),
+                    'detail'  => page_size_option('detail'),
+                    'backup'  => page_size_option('backup'),
+                ],
                 'approval'      => [
                     'enabled' => $apCfg['enabled'],
                     'finance_uid' => $apCfg['finance_uid'],
@@ -194,18 +206,48 @@ guard_act($act);
             foreach ($cnt->fetchAll() as $r) {
                 $stat[$r['status']] = (int)$r['c'];
             }
-            $apCnt = db()->prepare("SELECT COUNT(*) FROM ll_voucher WHERE period = ? AND status='posted' AND approval_status='pending'");
-            $apCnt->execute([$period]);
+            // 审批待办按“全部未结/已建期间”统计：工作台只显示本期账务，但审批不能因为切换期间被漏掉
+            $apCnt = db()->query("SELECT COUNT(*) FROM ll_voucher WHERE status='posted' AND approval_status='pending'");
             $pendingApproval = (int)$apCnt->fetchColumn();
             // 当前登录人真正待办的审批节点（不含自己录入的凭证）
             $mineCnt = db()->prepare("SELECT COUNT(*)
                     FROM ll_voucher v
                     INNER JOIN ll_voucher_approval a
                        ON a.voucher_id = v.id AND a.round_no = v.approval_round
-                   WHERE v.period = ? AND v.status='posted' AND v.approval_status='pending'
+                   WHERE v.status='posted' AND v.approval_status='pending'
                      AND a.status='pending' AND a.approver_id = ? AND v.user_id <> ?");
-            $mineCnt->execute([$period, (int)$u['id'], (int)$u['id']]);
+            $mineCnt->execute([(int)$u['id'], (int)$u['id']]);
             $pendingMine = (int)$mineCnt->fetchColumn();
+            $todoSt = db()->prepare("SELECT v.id, v.period, v.voucher_no, v.voucher_date, v.total_debit, v.maker,
+                        a.id AS step_id, a.step_type, a.created_at AS step_created_at,
+                        COALESCE(NULLIF(u.real_name, ''), u.username, v.maker) AS maker_name,
+                        (SELECT GROUP_CONCAT(DISTINCT e.summary ORDER BY e.line_no SEPARATOR '；')
+                           FROM ll_entry e WHERE e.voucher_id = v.id) AS summary
+                    FROM ll_voucher v
+                    INNER JOIN ll_voucher_approval a
+                       ON a.voucher_id = v.id AND a.round_no = v.approval_round
+                    LEFT JOIN ll_user u ON u.id = v.user_id
+                   WHERE v.status='posted' AND v.approval_status='pending'
+                     AND a.status='pending' AND a.approver_id = ? AND v.user_id <> ?
+                   ORDER BY a.created_at DESC, v.id DESC
+                   LIMIT 20");
+            $todoSt->execute([(int)$u['id'], (int)$u['id']]);
+            $approvalTodos = [];
+            foreach ($todoSt->fetchAll() as $t) {
+                $approvalTodos[] = [
+                    'id'          => (int)$t['id'],
+                    'period'      => (string)$t['period'],
+                    'voucher_no'  => $t['voucher_no'] === null ? '' : (string)$t['voucher_no'],
+                    'voucher_date'=> (string)$t['voucher_date'],
+                    'summary'     => mb_substr((string)$t['summary'], 0, 50),
+                    'amount'      => fmt_cents(to_cents($t['total_debit'])),
+                    'maker'       => (string)$t['maker_name'],
+                    'step_id'     => (int)$t['step_id'],
+                    'step_type'   => (string)$t['step_type'],
+                    'step_label'  => approval_step_label((string)$t['step_type']),
+                    'submitted_at'=> (string)$t['step_created_at'],
+                ];
+            }
             // 最近凭证：分页（每页 8 张）
             $page  = max(1, (int)inp('page', 1));
             $limit = 8;
@@ -239,6 +281,7 @@ guard_act($act);
                 'voucher_stat'  => $stat,
                 'approval_pending' => $pendingApproval,
                 'approval_mine'    => $pendingMine,
+                'approval_todos'   => $approvalTodos,
                 'debit_total'  => fmt_cents($b['totals']['debit']),
                 'credit_total' => fmt_cents($b['totals']['credit']),
                 'balanced'     => $b['totals']['balanced'],
@@ -511,14 +554,20 @@ guard_act($act);
         // ---------------- 凭证 ----------------
         case 'voucher.list': {
             $me = require_login();
-            $period = norm_period(inp('period', date('Y-m')));
+            $periodRaw = (string)inp('period', '');
+            $allPeriods = ($periodRaw === 'all');
+            $period = $allPeriods ? '' : norm_period($periodRaw !== '' ? $periodRaw : date('Y-m'));
             $status = (string)inp('status', '');
             $kw     = trim((string)inp('keyword', ''));
             $page   = max(1, (int)inp('page', 1));
-            $limit  = min(100, max(5, (int)inp('limit', 20)));
+            $limit  = min(100, max(5, (int)inp('limit', page_size_option('voucher'))));
 
-            $where  = ['v.period = ?'];
-            $params = [$period];
+            $where  = [];
+            $params = [];
+            if (!$allPeriods) {
+                $where[] = 'v.period = ?';
+                $params[] = $period;
+            }
             if (in_array($status, ['draft', 'posted', 'void'], true)) {
                 $where[]  = 'v.status = ?';
                 $params[] = $status;
@@ -531,9 +580,11 @@ guard_act($act);
                 $where[] = "v.status = 'posted' AND v.approval_status = 'pending'";
             } elseif ($approval === 'mine') {
                 $where[] = "v.status = 'posted' AND v.approval_status = 'pending'
+                            AND v.user_id <> ?
                             AND EXISTS (SELECT 1 FROM ll_voucher_approval a
                                          WHERE a.voucher_id = v.id AND a.round_no = v.approval_round
                                            AND a.status = 'pending' AND a.approver_id = ?)";
+                $params[] = (int)$me['id'];
                 $params[] = (int)$me['id'];
             } elseif (in_array($approval, ['approved', 'rejected'], true)) {
                 $where[]  = 'v.approval_status = ?';
@@ -565,14 +616,19 @@ guard_act($act);
                 $where[] = '(' . implode(' OR ', $or) . ' OR EXISTS (SELECT 1 FROM ll_entry e2 WHERE e2.voucher_id = v.id AND (' . implode(' OR ', $inner) . ')))';
             }
             $sqlWhere = implode(' AND ', $where);
+            $whereSql = $sqlWhere === '' ? '' : ' WHERE ' . $sqlWhere;
 
-            $cs = db()->prepare('SELECT COUNT(*) FROM ll_voucher v WHERE ' . $sqlWhere);
+            $cs = db()->prepare('SELECT COUNT(*) FROM ll_voucher v' . $whereSql);
             $cs->execute($params);
             $count = (int)$cs->fetchColumn();
+            $totalPages = max(1, (int)ceil($count / $limit));
+            if ($page > $totalPages) {
+                $page = $totalPages;
+            }
 
             $sql = 'SELECT v.*, (SELECT GROUP_CONCAT(DISTINCT e.summary ORDER BY e.line_no SEPARATOR \'；\') FROM ll_entry e WHERE e.voucher_id = v.id) AS summary,
                            (SELECT COUNT(*) FROM ll_attach a WHERE a.voucher_id = v.id) AS attach_count
-                    FROM ll_voucher v WHERE ' . $sqlWhere . ' ORDER BY v.voucher_date DESC, v.id DESC LIMIT ' . (($page - 1) * $limit) . ',' . $limit;
+                    FROM ll_voucher v' . $whereSql . ' ORDER BY v.voucher_date DESC, v.id DESC LIMIT ' . (($page - 1) * $limit) . ',' . $limit;
             $st = db()->prepare($sql);
             $st->execute($params);
 
@@ -623,16 +679,22 @@ guard_act($act);
                 ];
             }
 
-            // 录入人分面：本期出现过凭证的账号（含已删除账号的历史快照）
-            $us = db()->prepare('SELECT v.user_id,
+            // 录入人分面：本次筛选范围内出现过的账号（含已删除账号的历史快照）
+            $usSql = 'SELECT v.user_id,
                                         COALESCE(NULLIF(u.real_name, \'\'), u.username, MAX(v.maker)) AS name,
                                         COUNT(*) AS cnt
                                    FROM ll_voucher v
                                    LEFT JOIN ll_user u ON u.id = v.user_id
-                                  WHERE v.period = ?
-                                  GROUP BY v.user_id, u.real_name, u.username
-                                  ORDER BY cnt DESC, v.user_id ASC');
-            $us->execute([$period]);
+                                  WHERE 1=1';
+            $usParams = [];
+            if (!$allPeriods) {
+                $usSql .= ' AND v.period = ?';
+                $usParams[] = $period;
+            }
+            $usSql .= ' GROUP BY v.user_id, u.real_name, u.username
+                                  ORDER BY cnt DESC, v.user_id ASC';
+            $us = db()->prepare($usSql);
+            $us->execute($usParams);
             $users = [];
             foreach ($us->fetchAll() as $u) {
                 $users[] = [
@@ -641,7 +703,7 @@ guard_act($act);
                     'count' => (int)$u['cnt'],
                 ];
             }
-            json_out(['code' => 0, 'msg' => '', 'count' => $count, 'data' => $data, 'users' => $users]);
+            json_out(['code' => 0, 'msg' => '', 'count' => $count, 'page' => $page, 'limit' => $limit, 'data' => $data, 'users' => $users]);
         }
 
         case 'voucher.route.preview': {
@@ -906,10 +968,12 @@ guard_act($act);
             require_login();
             $accountId = (int)inp('account_id', 0);
             $period    = norm_period(inp('period', date('Y-m')));
+            $page      = max(1, (int)inp('page', 1));
+            $limit     = min(100, max(5, (int)inp('limit', page_size_option('detail'))));
             if ($accountId <= 0) {
                 fail('请选择会计科目');
             }
-            ok(report_detail($accountId, $period));
+            ok(report_detail($accountId, $period, $page, $limit));
         }
 
         case 'report.balance': {
@@ -981,6 +1045,112 @@ guard_act($act);
         }
 
         // ---------------- 系统设置 ----------------
+        // ---------------- 数据库备份 ----------------
+        case 'backup.list': {
+            require_role(['admin']);
+            $page = max(1, (int)inp('page', 1));
+            $limit = min(100, max(5, (int)inp('limit', page_size_option('backup'))));
+            $d = backup_list($page, $limit);
+            $st = db()->query("SELECT created_at FROM ll_backup WHERE type='auto' ORDER BY id DESC LIMIT 1");
+            $lastAuto = (string)$st->fetchColumn();
+            json_out([
+                'code' => 0,
+                'msg' => '',
+                'data' => $d['rows'],
+                'total' => $d['total'],
+                'page' => $d['page'],
+                'pages' => $d['pages'],
+                'limit' => $d['limit'],
+                'schedule' => [
+                    'enabled' => opt_get('backup_enabled', '0') === '1',
+                    'time' => opt_get('backup_time', '02:00'),
+                ],
+                'last_auto' => $lastAuto,
+                'server_time' => date('Y-m-d H:i:s'),
+            ]);
+        }
+
+        case 'backup.create': {
+            require_role(['admin']);
+            if (function_exists('set_time_limit')) {
+                @set_time_limit(0);
+            }
+            try {
+                $b = backup_create('manual', (int)(current_user()['id'] ?? 0));
+            } catch (Throwable $e) {
+                log_write('backup.fail', 'backup', '数据库备份', '手动备份失败：' . $e->getMessage());
+                fail('备份失败：' . $e->getMessage());
+            }
+            log_write('backup.create', 'backup', '数据库备份', '手动备份 ' . $b['filename']);
+            ok($b, '备份完成');
+        }
+
+        case 'backup.download': {
+            require_role(['admin']);
+            // 下载走浏览器直链，id 在 query string 里；同时兼容 POST body
+            $id = (int)($_GET['id'] ?? inp('id', 0));
+            $b = backup_find($id);
+            if (!$b || ($b['status'] ?? '') !== 'success') {
+                fail('备份记录不存在或备份失败');
+            }
+            $name = basename((string)$b['filename']);
+            if ($name === '' || !preg_match('/^[A-Za-z0-9_.-]+\.sql$/', $name)) {
+                fail('备份文件名不合法');
+            }
+            $path = backup_dir() . '/' . $name;
+            if (!is_file($path)) {
+                fail('备份文件已丢失，请重新备份');
+            }
+            log_write('backup.download', 'backup', '数据库备份', $name);
+            header('Content-Type: application/sql; charset=utf-8');
+            header('Content-Disposition: attachment; filename="' . $name . '"');
+            header('Content-Length: ' . (string)filesize($path));
+            header('X-Content-Type-Options: nosniff');
+            readfile($path);
+            exit;
+        }
+
+        case 'backup.delete': {
+            require_role(['admin']);
+            $id = (int)inp('id', 0);
+            $b = backup_find($id);
+            if (!$b) {
+                fail('备份记录不存在');
+            }
+            $name = basename((string)$b['filename']);
+            if ($name !== '' && preg_match('/^[A-Za-z0-9_.-]+\.sql$/', $name)) {
+                $path = backup_dir() . '/' . $name;
+                if (is_file($path)) {
+                    @unlink($path);
+                }
+            }
+            $st = db()->prepare('DELETE FROM ll_backup WHERE id = ?');
+            $st->execute([$id]);
+            log_write('backup.delete', 'backup', '数据库备份', $name !== '' ? $name : ('#' . $id));
+            ok(null, '已删除');
+        }
+
+        case 'backup.config': {
+            require_role(['admin']);
+            $enabled = inp('enabled', null);
+            $time = inp('time', null);
+            if ($enabled !== null) {
+                opt_set('backup_enabled', ((int)$enabled === 1) ? '1' : '0');
+            }
+            if ($time !== null) {
+                $time = trim((string)$time);
+                if (!preg_match('/^([01]\d|2[0-3]):[0-5]\d$/', $time)) {
+                    fail('备份时间格式应为 HH:MM，例如 02:30');
+                }
+                opt_set('backup_time', $time);
+            }
+            log_write('backup.config', 'backup', '数据库备份', '自动备份：' . (opt_get('backup_enabled', '0') === '1' ? '启用' : '关闭') . '，时间 ' . opt_get('backup_time', '02:00'));
+            ok([
+                'enabled' => opt_get('backup_enabled', '0') === '1',
+                'time' => opt_get('backup_time', '02:00'),
+            ], '已保存');
+        }
+
         case 'option.save': {
             require_role(['admin']);
             // 公司名称属于必填项，但允许只提交审批配置等部分字段
@@ -1048,6 +1218,19 @@ guard_act($act);
                 opt_set('lock_minutes', (string)$m);
             }
 
+            // 列表每页条数：凭证查询 / 明细账（5～100 条）
+            foreach (['voucher', 'detail', 'backup'] as $pk) {
+                $pv = inp('page_size_' . $pk, null);
+                if ($pv === null || $pv === '') {
+                    continue;
+                }
+                $pn = (int)$pv;
+                if ($pn < 5 || $pn > 100) {
+                    fail('每页显示条数应在 5 ～ 100 之间');
+                }
+                opt_set('page_size_' . $pk, (string)$pn);
+            }
+
             // 分级审批设置：财务审核人 + 金额阈值 + 单位领导终审人
             $apEnabled = inp('approval_enabled', null);
             $apFinance = inp('approval_finance_uid', null);
@@ -1093,6 +1276,7 @@ guard_act($act);
             foreach (['company_name' => '公司名称', 'title_prefix' => '标题前缀', 'copyright_text' => '版权文案',
                       'icp_no' => 'ICP 备案', 'police_no' => '公安备案', 'voucher_no_rule' => '凭证号规则',
                       'login_captcha' => '登录验证码', 'lock_minutes' => '锁屏空闲',
+                      'page_size_voucher' => '凭证列表每页条数', 'page_size_detail' => '明细账每页条数', 'page_size_backup' => '备份列表每页条数',
                       'approval_enabled' => '分级审批开关', 'approval_finance_uid' => '财务审核人',
                       'approval_leader_uid' => '单位领导终审人', 'approval_leader_threshold' => '终审金额阈值'] as $k => $label) {
                 if (inp($k, null) !== null) { $changed[] = $label; }

@@ -160,6 +160,22 @@ CREATE TABLE IF NOT EXISTS `ll_log` (
   KEY `idx_cat` (`category`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='操作日志（只增不改不删）';
 
+-- ---------- 数据库备份（v3.1） ----------
+CREATE TABLE IF NOT EXISTS `ll_backup` (
+  `id`         INT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `filename`   VARCHAR(255) NOT NULL DEFAULT '' COMMENT '备份文件名',
+  `size`       BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '文件字节数',
+  `type`       VARCHAR(10) NOT NULL DEFAULT 'manual' COMMENT 'manual/auto',
+  `status`     VARCHAR(10) NOT NULL DEFAULT 'success' COMMENT 'success/failed',
+  `created_by` INT NOT NULL DEFAULT 0 COMMENT '手动备份人 id；自动备份为 0',
+  `created_at` DATETIME NOT NULL,
+  `note`       VARCHAR(255) NOT NULL DEFAULT '',
+  `error`      VARCHAR(500) NOT NULL DEFAULT '',
+  PRIMARY KEY (`id`),
+  KEY `idx_time` (`created_at`),
+  KEY `idx_type` (`type`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='数据库备份记录';
+
 -- ---------- 演示数据：管理员 ----------
 INSERT INTO `ll_user` (`username`,`password`,`real_name`,`role`) VALUES
 ('admin', '$2y$10$r/yZ8nq26Mxd.wDLp68YYuY7Yy80D.npKQRluNcjKKmpdiYbWIEXC', '系统管理员', 'admin')
@@ -176,6 +192,11 @@ INSERT INTO `ll_option` (`k`,`v`) VALUES
 ('lock_minutes',   '10'),
 ('voucher_no_rule','{SEQ}'),
 ('login_captcha',  '1'),
+('page_size_voucher', '20'),
+('page_size_detail',  '20'),
+('page_size_backup',  '20'),
+('backup_enabled',   '0'),
+('backup_time',      '02:00'),
 ('start_period',   '2026-12'),
 ('approval_enabled', '0'),
 ('approval_finance_uid', '0'),

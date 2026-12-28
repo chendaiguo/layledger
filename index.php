@@ -27,7 +27,7 @@ $me         = current_user();
 <title><?= htmlspecialchars($titlePrefix, ENT_QUOTES, 'UTF-8') ?> · 复式记账系统</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="stylesheet" href="<?= $layuiCss ?>">
-<link rel="stylesheet" href="static/theme.css?v=21">
+<link rel="stylesheet" href="static/theme.css?v=24">
 </head>
 <body>
 
@@ -140,6 +140,15 @@ $me         = current_user();
         <!-- 工作台 -->
         <div class="ll-panel" id="p-dashboard" style="display:none">
           <div class="ll-dash-alert" id="dashApproval" style="display:none"></div>
+          <div class="layui-card" id="dashApprovalCard" style="display:none">
+            <div class="layui-card-header">
+              待我审批
+              <span class="ll-right"><a class="ll-link" id="dashApprovalAll">查看全部</a></span>
+            </div>
+            <div class="layui-card-body">
+              <div id="dashApprovalList" class="ll-table-wrap"></div>
+            </div>
+          </div>
           <div class="ll-cards" id="dashCards"></div>
           <div class="layui-card">
             <div class="layui-card-header">最近凭证</div>
@@ -318,6 +327,7 @@ $me         = current_user();
             <div class="layui-card-body">
               <div id="detailInfo" class="ll-hint"></div>
               <div id="detailTable" class="ll-table-wrap"></div>
+              <div class="ll-pager" id="detailPager"></div>
             </div>
           </div>
         </div>
@@ -431,6 +441,7 @@ $me         = current_user();
                   <option value="setting">设置</option>
                   <option value="user">账号</option>
                   <option value="attach">附件</option>
+                  <option value="backup">备份</option>
                 </select>
                 <input type="text" id="logFrom" class="layui-input ll-date" placeholder="开始日期" readonly>
                 <span class="ll-muted">至</span>
@@ -442,6 +453,30 @@ $me         = current_user();
               <div class="ll-hint">每个账号的登录、退出、凭证、科目、期初、结账、设置、账号与附件操作都会留痕；日志只增不改不删，可按账号、类型、日期和关键词查询。</div>
               <div id="logTable" class="ll-table-wrap"></div>
               <div class="ll-pager" id="logPager"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 数据库备份 -->
+        <div class="ll-panel" id="p-backup" style="display:none">
+          <div class="layui-card">
+            <div class="layui-card-header">
+              数据库备份
+              <span class="ll-right">
+                <button class="layui-btn layui-btn-sm layui-btn-normal" id="btnBackupNow"><i class="layui-icon layui-icon-download-circle"></i> 立即备份</button>
+              </span>
+            </div>
+            <div class="layui-card-body">
+              <div class="ll-backup-bar">
+                <label class="ll-check"><input type="checkbox" id="backupEnabled"><i></i>每天自动备份</label>
+                <span class="ll-muted">备份时间</span>
+                <input type="text" id="backupTime" class="layui-input ll-w120" value="02:00" placeholder="HH:MM" maxlength="5" inputmode="numeric" title="24 小时制，例如 02:30">
+                <button class="layui-btn layui-btn-sm layui-btn-primary" id="btnBackupSave">保存计划</button>
+                <span class="ll-muted" id="backupLastAuto">尚未执行自动备份</span>
+              </div>
+              <div class="ll-hint">网页没有常驻进程：到点后会在下一次登录或操作时补跑；要严格准点，用 Windows 任务计划程序或 Linux cron 调用站点根目录的 <code>backup_cron.php</code>。备份文件保存在 <code>uploads/backups/</code>，已通过 .htaccess 禁止直接下载，只能从本页走管理员接口下载。</div>
+              <div id="backupTable" class="ll-table-wrap"></div>
+              <div class="ll-pager" id="backupPager"></div>
             </div>
           </div>
         </div>
@@ -522,6 +557,22 @@ $me         = current_user();
                 <input id="setLockMinutes" type="number" min="1" max="120" class="layui-input ll-w80" value="10">
                 <span class="ll-hint-inline">分钟无操作自动锁屏（1～120，默认 10）</span>
               </div>
+              <div class="ll-setting-divider"><span>列表显示</span></div>
+              <div class="ll-form-row">
+                <label>凭证每页</label>
+                <input id="setPageSizeVoucher" type="number" min="5" max="100" step="5" class="layui-input ll-w80" value="20">
+                <span class="ll-hint-inline">凭证查询每页显示条数（5～100，默认 20）</span>
+              </div>
+              <div class="ll-form-row">
+                <label>明细账每页</label>
+                <input id="setPageSizeDetail" type="number" min="5" max="100" step="5" class="layui-input ll-w80" value="20">
+                <span class="ll-hint-inline">明细账每页显示发生额行数（5～100，默认 20）</span>
+              </div>
+              <div class="ll-form-row">
+                <label>备份每页</label>
+                <input id="setPageSizeBackup" type="number" min="5" max="100" step="5" class="layui-input ll-w80" value="20">
+                <span class="ll-hint-inline">数据库备份列表每页显示条数（5～100，默认 20）</span>
+              </div>
               <div class="ll-form-row">
                 <label>登录验证码</label>
                 <label class="ll-check"><input type="checkbox" id="setCaptcha" checked><i></i>登录时必须输入图形验证码</label>
@@ -541,7 +592,7 @@ $me         = current_user();
       <span class="ll-foot-dot">·</span>
       <span id="footCopyright">All rights reserved.</span>
       <span class="ll-foot-dot">·</span>
-      <span>Powered by LayLedger 莱账 v2.9</span>
+      <span>Powered by LayLedger 莱账 v3.1.1</span>
       </div>
       <div class="ll-foot-line ll-foot-beian" id="footBeian" style="display:none">
       <a id="footIcp" href="https://beian.miit.gov.cn/" target="_blank" rel="noopener" style="display:none"></a>
@@ -615,6 +666,6 @@ $me         = current_user();
 </div>
 
 <script src="<?= $layuiJs ?>"></script>
-<script src="static/app.js?v=21"></script>
+<script src="static/app.js?v=24"></script>
 </body>
 </html>

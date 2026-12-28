@@ -274,11 +274,18 @@ function opt_set(string $k, string $v): void
     $st->execute([$k, $v]);
 }
 
+/** 列表每页条数：统一限制在 5～100，旧库没有配置时回退默认值 */
+function page_size_option(string $key, int $default = 20): int
+{
+    $v = (int)opt_get('page_size_' . $key, (string)$default);
+    return max(5, min(100, $v > 0 ? $v : $default));
+}
+
 /** 全部菜单权限码 */
 function menu_list(): array
 {
     return ['home', 'dashboard', 'accounts', 'opening', 'voucher', 'vouchers', 'detail',
-            'trial', 'balance', 'profit', 'period', 'password', 'setting', 'users', 'logs'];
+            'trial', 'balance', 'profit', 'period', 'password', 'setting', 'users', 'logs', 'backup'];
 }
 
 /** 全部操作权限码 */
@@ -300,7 +307,7 @@ function role_default_perms(string $role): array
     if ($role === 'accountant') {
         return [
             // 系统设置只给管理员；会计保留日常账务与自己的修改密码页
-            'menus' => array_values(array_diff($allMenus, ['setting', 'users', 'logs'])),
+            'menus' => array_values(array_diff($allMenus, ['setting', 'users', 'logs', 'backup'])),
             'acts'  => array_values(array_diff($allActs, ['period.reopen', 'setting.save', 'user.manage', 'log.view'])),
         ];
     }
@@ -342,7 +349,7 @@ function perms_of(int $uid, string $role): array
     $menus = array_values(array_unique(array_merge($menus, ['password'])));
     // 系统设置属于管理功能：非管理员即使被勾了自定义权限也不可见、不可保存
     if ($role !== 'admin') {
-        $menus = array_values(array_diff($menus, ['setting']));
+        $menus = array_values(array_diff($menus, ['setting', 'backup']));
         $acts  = array_values(array_diff($acts, ['setting.save']));
     }
     return $cache[$uid] = ['menus' => $menus, 'acts' => $acts];
@@ -375,6 +382,11 @@ function guard_act(string $act): void
         'period.list'    => 'period',
         'users.list'     => 'users',
         'log.list'       => 'logs',
+        'backup.list'    => 'backup',
+        'backup.download'=> 'backup',
+        'backup.create'  => 'backup',
+        'backup.delete'  => 'backup',
+        'backup.config'  => 'backup',
     ];
     $WRITE = [
         'account.list'   => null,           // 只读公共数据，下拉框要用，登录即可
