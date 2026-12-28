@@ -1,0 +1,47 @@
+name: sync-layledger-v316
+
+on:
+  push:
+    paths:
+      - .github/workflows/sync-layledger-v316.yml
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download v3.1.6 package from CDN
+        run: |
+          set -e
+          curl -fL --retry 3 --retry-delay 2 -o /tmp/pkg.zip "https://aka.doubaocdn.com/s/ktbbcVNap3"
+          rm -rf /tmp/pkg && mkdir -p /tmp/pkg
+          unzip -q /tmp/pkg.zip -d /tmp/pkg
+          ls -1 /tmp/pkg
+
+      - name: Copy package files into repository
+        run: |
+          set -e
+          SRC=$(find /tmp/pkg -maxdepth 1 -mindepth 1 -type d | head -n 1)
+          echo "SRC=$SRC"
+          rsync -a --exclude 'config.php' "$SRC"/ ./
+          test ! -f config.php && echo 'no config.php in repo OK'
+
+      - name: Commit and push
+        run: |
+          set -e
+          git config user.name "LayLedger Bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add -A
+          git diff --cached --name-only | head -60
+          if git diff --cached --quiet; then
+            echo "NO_CHANGES"
+          else
+            git commit -m "Sync LayLedger v3.1.6 source, README and screenshots"
+            git push origin HEAD:main
+          fi
