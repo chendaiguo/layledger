@@ -1,0 +1,44 @@
+name: Sync LayLedger v3.1.1
+
+on:
+  push:
+    paths:
+      - '.github/workflows/sync-v3.1.1.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download v3.1.1 package
+        run: |
+          curl -L --fail --retry 3 -o /tmp/layledger.zip https://aka.doubaocdn.com/s/kJ1F2HoBBf
+          rm -rf /tmp/pkg && mkdir -p /tmp/pkg
+          unzip -q /tmp/layledger.zip -d /tmp/pkg
+
+      - name: Copy package into repository
+        run: |
+          rsync -a --delete \
+            --exclude='.git/' \
+            --exclude='.gitignore' \
+            /tmp/pkg/LayLedger-v3.1.1/ ./
+          rm -f .github/workflows/sync-v3.1.1.yml
+
+      - name: Commit and push
+        run: |
+          git config user.name 'LayLedger Bot'
+          git config user.email 'bot@users.noreply.github.com'
+          git add -A
+          if git diff --cached --quiet; then
+            echo 'No changes to commit'
+          else
+            git commit -m 'Sync LayLedger v3.1.1 source, README and screenshots'
+            git push origin HEAD:main
+          fi
