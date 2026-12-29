@@ -1017,4 +1017,15 @@ mysql -uroot -p < demo\demo_data.sql
 
 ---
 
+---
+
+## 许可证与第三方组件
+
+本项目以 **MIT 许可证** 开源，详见根目录 [`LICENSE`](LICENSE)。
+
+- 可以自由使用、修改、商用、闭源分发，唯一义务是保留版权声明与许可声明。
+- 第三方组件只有 layui 2.13.9（MIT），声明保留在 `static/layui/layui.js` 文件头；完整清单见 [`THIRD-PARTY.md`](THIRD-PARTY.md)。
+- 无第三方 PHP 依赖、无 Composer、无 CDN 外链。
+- 给客户交付时，请把页脚版权文案（系统设置 → 版权文案）改成客户公司名。
+
 维护：LayBuilder 产品线 · 反馈邮箱 support@laybuilder.cn
