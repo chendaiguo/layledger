@@ -257,7 +257,16 @@ function voucher_normalize(array $rawLines): array
             fail('科目「' . $acc['code'] . ' ' . $acc['name'] . '」已停用，不能使用');
         }
         if ($acc['is_leaf'] !== 1) {
-            fail('科目「' . $acc['code'] . ' ' . $acc['name'] . '」是汇总科目，请选择明细科目');
+            $kids = [];
+            foreach ($accMap as $k) {
+                if ($k['parent_id'] !== null && (int)$k['parent_id'] === (int)$acc['id'] && (int)$k['status'] === 1) {
+                    $kids[] = $k['code'] . ' ' . $k['name'];
+                }
+            }
+            $tip = $kids
+                ? '，请改选它下面的明细科目（' . implode(' / ', array_slice($kids, 0, 3)) . (count($kids) > 3 ? ' 等' : '') . '）后重新保存'
+                : '，请先到「基础档案 → 会计科目」为它新增明细科目';
+            fail('第 ' . $no . ' 行科目「' . $acc['code'] . ' ' . $acc['name'] . '」是汇总科目' . $tip);
         }
         if ($d < 0 || $c < 0) {
             fail('第 ' . $no . ' 行金额不能为负数，请把方向写正确');
@@ -358,19 +367,49 @@ function voucher_save(array $head, array $rawLines, string $maker, int $userId =
  * 规则：金额 < 阈值 → 财务审核后通过；金额 ≥ 阈值 → 财务审核 → 单位领导终审。
  * 审批人由系统设置指定；制单人不能审批自己的凭证，财务审核人与单位领导不能是同一人。
  */
+/**
+ * 审批模式：off 不需要审批 / family 家庭审批（一级财务审核）/ unit 单位审批（按金额分级 + 领导终审）
+ * 兼容老配置：没有 approval_mode 时，按原 approval_enabled 推断（1 → unit，0 → off）。
+ */
+function approval_mode(): string
+{
+    $m = trim((string)opt_get('approval_mode', ''));
+    if ($m === '') {
+        $m = opt_get('approval_enabled', '0') === '1' ? 'unit' : 'off';
+    }
+    return in_array($m, ['off', 'family', 'unit'], true) ? $m : 'off';
+}
+
 function approval_config(): array
 {
     $threshold = to_cents(opt_get('approval_leader_threshold', '5000.00'));
     if ($threshold < 0) {
         $threshold = 0;
     }
+    $mode = approval_mode();
+    $defaultSelf = $mode === 'family' ? '1' : '0';
     return [
-        'enabled'   => opt_get('approval_enabled', '0') === '1',
+        'mode'      => $mode,
+        'enabled'   => $mode !== 'off',
+        'family'    => $mode === 'family',
+        'unit'      => $mode === 'unit',
+        'allow_self'=> opt_get('approval_allow_self', $defaultSelf) === '1',
         'finance_uid' => (int)opt_get('approval_finance_uid', '0'),
         'leader_uid'  => (int)opt_get('approval_leader_uid', '0'),
         'threshold'   => $threshold,
         'threshold_text' => fmt_cents($threshold),
     ];
+}
+
+function approval_mode_text(string $mode): string
+{
+    if ($mode === 'family') {
+        return '家庭审批（一级：财务审核）';
+    }
+    if ($mode === 'unit') {
+        return '单位审批（按金额分级 + 领导终审）';
+    }
+    return '不需要审批';
 }
 
 function approval_step_label(string $type): string
@@ -401,24 +440,25 @@ function approval_route_for(int $amountCents, int $makerUid): array
 {
     $cfg = approval_config();
     if (!$cfg['enabled']) {
-        fail('分级审批尚未启用，请管理员先在「系统设置 → 凭证审批」启用并指定审批人');
+        fail('当前「审批方式」是「不需要审批」，请管理员先在「系统设置 → 凭证审批」选择家庭或单位审批');
     }
     $finance = approval_active_user($cfg['finance_uid']);
     if (!$finance) {
         fail('请先在「系统设置 → 凭证审批」指定启用的财务审核人');
     }
-    if ((int)$finance['id'] === $makerUid) {
-        fail('财务审核人不能是制单人本人，请更换财务审核人后再提交');
+    if ((int)$finance['id'] === $makerUid && !$cfg['allow_self']) {
+        fail('财务审核人不能是制单人本人；如确实需要本人审核，请在系统设置勾选「允许审批人审核自己录入的凭证」');
     }
-    $needLeader = $amountCents >= $cfg['threshold'];
+    // 家庭审批只有一级财务审核，不设领导终审、不看阈值
+    $needLeader = $cfg['unit'] && $amountCents >= $cfg['threshold'];
     $leader = null;
     if ($needLeader) {
         $leader = approval_active_user($cfg['leader_uid']);
         if (!$leader) {
             fail('本凭证金额达到 ' . fmt_cents($cfg['threshold']) . ' 元，请先在系统设置指定单位领导终审人');
         }
-        if ((int)$leader['id'] === $makerUid) {
-            fail('单位领导终审人不能是制单人本人，请更换终审人后再提交');
+        if ((int)$leader['id'] === $makerUid && !$cfg['allow_self']) {
+            fail('单位领导终审人不能是制单人本人；如确实需要本人终审，请在系统设置勾选「允许审批人审核自己录入的凭证」');
         }
         if ((int)$leader['id'] === (int)$finance['id']) {
             fail('财务审核人与单位领导终审人不能是同一人，请分别指定');
@@ -511,8 +551,13 @@ function approval_can_act(array $v, array $me): bool
     if (!$step) {
         return false;
     }
-    return (int)$step['approver_id'] === (int)($me['id'] ?? 0)
-        && (int)($v['user_id'] ?? 0) !== (int)($me['id'] ?? 0);
+    if ((int)$step['approver_id'] !== (int)($me['id'] ?? 0)) {
+        return false;
+    }
+    if ((int)($v['user_id'] ?? 0) === (int)($me['id'] ?? 0) && !approval_config()['allow_self']) {
+        return false;
+    }
+    return true;
 }
 
 /** 提交审批：创建当前轮次步骤，凭证进入审批中 */
@@ -536,6 +581,9 @@ function voucher_start_approval(int $id, array $me): array
         }
         if ((string)$v['approval_status'] === 'pending') {
             fail('该凭证已在审批中，请等待审批人处理');
+        }
+        if (!approval_config()['enabled']) {
+            fail('当前「审批方式」是「不需要审批」，无需提交审批');
         }
         $amount = to_cents($v['total_debit']);
         $route = approval_route_for($amount, (int)$v['user_id']);
@@ -575,6 +623,16 @@ function voucher_start_approval(int $id, array $me): array
 /** 审批通过当前节点；最后一步通过后整张凭证才变为已通过 */
 function voucher_approve_step(int $id, array $me, int $stepId = 0): array
 {
+    try {
+        return voucher_approve_step_raw($id, $me, $stepId);
+    } catch (Throwable $e) {
+        fail($e->getMessage());
+    }
+}
+
+/** 审批通过（内部实现，出错抛 RuntimeException，便于批量审批逐张处理） */
+function voucher_approve_step_raw(int $id, array $me, int $stepId = 0): array
+{
     $pdo = db();
     $pdo->beginTransaction();
     try {
@@ -602,10 +660,10 @@ function voucher_approve_step(int $id, array $me, int $stepId = 0): array
             throw new RuntimeException('审批节点已变化，请刷新后重试');
         }
         if ((int)$cur['approver_id'] !== (int)$me['id']) {
-            fail('当前节点不是你审批；请让「' . $cur['approver_name'] . '」处理', 403);
+            throw new RuntimeException('当前节点不是你审批；请让「' . $cur['approver_name'] . '」处理');
         }
-        if ((int)$v['user_id'] === (int)$me['id']) {
-            fail('不能审批自己录入的凭证', 403);
+        if ((int)$v['user_id'] === (int)$me['id'] && !approval_config()['allow_self']) {
+            throw new RuntimeException('不能审批自己录入的凭证（如需本人审核，请在系统设置勾选「允许审批人审核自己录入的凭证」）');
         }
         $name = trim((string)($me['real_name'] ?? '')) !== '' ? (string)$me['real_name'] : (string)$me['username'];
         $pdo->prepare("UPDATE ll_voucher_approval SET status='approved', note='', acted_at=NOW() WHERE id=?")
@@ -632,8 +690,10 @@ function voucher_approve_step(int $id, array $me, int $stepId = 0): array
         }
         $pdo->commit();
     } catch (Throwable $e) {
-        $pdo->rollBack();
-        fail($e->getMessage());
+        if ($pdo->inTransaction()) {
+            $pdo->rollBack();
+        }
+        throw $e instanceof RuntimeException ? $e : new RuntimeException($e->getMessage());
     }
 
     $fresh = voucher_get($id);
@@ -687,7 +747,7 @@ function voucher_reject_step(int $id, string $reason, array $me, int $stepId = 0
         if ((int)$cur['approver_id'] !== (int)$me['id']) {
             fail('当前节点不是你审批；请让「' . $cur['approver_name'] . '」处理', 403);
         }
-        if ((int)$v['user_id'] === (int)$me['id']) {
+        if ((int)$v['user_id'] === (int)$me['id'] && !approval_config()['allow_self']) {
             fail('不能驳回自己录入的凭证', 403);
         }
         $name = trim((string)($me['real_name'] ?? '')) !== '' ? (string)$me['real_name'] : (string)$me['username'];

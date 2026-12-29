@@ -285,7 +285,7 @@ function page_size_option(string $key, int $default = 20): int
 function menu_list(): array
 {
     return ['home', 'dashboard', 'accounts', 'opening', 'voucher', 'vouchers', 'detail',
-            'trial', 'balance', 'profit', 'period', 'password', 'setting', 'users', 'logs', 'backup'];
+            'trial', 'balance', 'profit', 'period', 'password', 'setting', 'users', 'roles', 'logs', 'backup'];
 }
 
 /** 全部操作权限码 */
@@ -294,6 +294,62 @@ function act_list(): array
     return ['account.manage', 'opening.edit', 'voucher.edit', 'voucher.post', 'voucher.unpost',
             'voucher.void', 'voucher.delete', 'period.close', 'period.reopen', 'setting.save', 'user.manage',
             'log.view'];
+}
+
+/**
+ * ---------------- v3.2.3 角色（内置 + 自定义） ----------------
+ * ll_role 只负责「这套权限叫什么名字」，真正的管理员特权仍由 base（admin/accountant/viewer）决定。
+ */
+function role_fetch(int $id): ?array
+{
+    static $cache = [];
+    if ($id <= 0) {
+        return null;
+    }
+    if (array_key_exists($id, $cache)) {
+        return $cache[$id];
+    }
+    $st = db()->prepare('SELECT * FROM ll_role WHERE id = ?');
+    $st->execute([$id]);
+    $row = $st->fetch();
+    return $cache[$id] = ($row ?: null);
+}
+
+/** 全部角色（默认只返回启用的，按 sort、id 排序） */
+function role_all(bool $onlyEnabled = false): array
+{
+    $sql = 'SELECT * FROM ll_role' . ($onlyEnabled ? ' WHERE status = 1' : '') . ' ORDER BY sort, id';
+    return db()->query($sql)->fetchAll();
+}
+
+/** 账号角色展示名：有角色定义用定义名，否则用内置名 */
+function user_role_label(int $roleId, string $base): string
+{
+    if ($roleId > 0) {
+        $r = role_fetch($roleId);
+        if ($r) {
+            return (string)$r['name'];
+        }
+    }
+    $t = ['admin' => '管理员', 'accountant' => '会计', 'viewer' => '只读'];
+    return $t[$base] ?? $base;
+}
+
+/** 角色定义里声明的菜单/操作权限；内置角色或未配置时返回 null，表示按 base 默认 */
+function role_declared_perms(array $role): ?array
+{
+    if (($role['kind'] ?? '') === 'builtin') {
+        return null;
+    }
+    $menus = $role['perms'] === null || $role['perms'] === '' ? null : json_decode((string)$role['perms'], true);
+    $acts  = $role['acts']  === null || $role['acts']  === '' ? null : json_decode((string)$role['acts'], true);
+    if ($menus === null && $acts === null) {
+        return null;
+    }
+    return [
+        'menus' => $menus === null ? null : array_values(array_intersect(menu_list(), array_map('strval', $menus))),
+        'acts'  => $acts  === null ? null : array_values(array_intersect(act_list(), array_map('strval', $acts))),
+    ];
 }
 
 /** 角色默认权限（账号上没单独配 perms/acts 时使用） */
@@ -307,7 +363,7 @@ function role_default_perms(string $role): array
     if ($role === 'accountant') {
         return [
             // 系统设置只给管理员；会计保留日常账务与自己的修改密码页
-            'menus' => array_values(array_diff($allMenus, ['setting', 'users', 'logs', 'backup'])),
+            'menus' => array_values(array_diff($allMenus, ['setting', 'users', 'roles', 'logs', 'backup'])),
             'acts'  => array_values(array_diff($allActs, ['period.reopen', 'setting.save', 'user.manage', 'log.view'])),
         ];
     }
@@ -328,9 +384,27 @@ function perms_of(int $uid, string $role): array
     $menus = $def['menus'];
     $acts  = $def['acts'];
 
-    $st = db()->prepare('SELECT perms, acts FROM ll_user WHERE id = ?');
+    $st = db()->prepare('SELECT role_id, perms, acts FROM ll_user WHERE id = ?');
     $st->execute([$uid]);
     $row = $st->fetch();
+
+    // 先套用角色定义（自定义角色会带自己的菜单/操作清单），再套账号级自定义
+    if ($row && (int)($row['role_id'] ?? 0) > 0) {
+        $roleRow = role_fetch((int)$row['role_id']);
+        if ($roleRow && (int)($roleRow['status'] ?? 0) === 1) {
+            $declared = role_declared_perms($roleRow);
+            if ($declared !== null) {
+                // 角色定义里的菜单/操作即这套角色的全部权限，不再叠加 base 默认
+                if (is_array($declared['menus'])) {
+                    $menus = $declared['menus'];
+                }
+                if (is_array($declared['acts'])) {
+                    $acts = $declared['acts'];
+                }
+            }
+        }
+    }
+
     if ($row) {
         if ($row['perms'] !== null && $row['perms'] !== '') {
             $m = json_decode((string)$row['perms'], true);

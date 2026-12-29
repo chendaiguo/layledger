@@ -209,7 +209,7 @@ function backup_create(string $type = 'manual', int $uid = 0): array
 }
 
 /** 读取一页备份记录 */
-function backup_list(int $page, int $limit): array
+function backup_list(int $page, int $limit, string $order = 'desc'): array
 {
     backup_require_meta();
     $limit = max(5, min(100, $limit));
@@ -220,9 +220,11 @@ function backup_list(int $page, int $limit): array
         $page = $pages;
     }
     $offset = ($page - 1) * $limit;
+    // 默认按备份时间倒序（最新在最上），order=asc 时正序（最早在最上）
+    $dir = strtolower($order) === 'asc' ? 'ASC' : 'DESC';
     $st = db()->query('SELECT b.*, COALESCE(NULLIF(u.real_name, \'\'), u.username, \'\') AS creator
                        FROM ll_backup b LEFT JOIN ll_user u ON u.id = b.created_by
-                       ORDER BY b.id DESC LIMIT ' . (int)$limit . ' OFFSET ' . (int)$offset);
+                       ORDER BY b.created_at ' . $dir . ', b.id ' . $dir . ' LIMIT ' . (int)$limit . ' OFFSET ' . (int)$offset);
     $dir = backup_dir();
     $rows = [];
     foreach ($st->fetchAll() as $r) {

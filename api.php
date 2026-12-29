@@ -165,6 +165,15 @@ guard_act($act);
                 'user'          => $me,
                 'perms'         => $me['perms'],
                 'acts'          => $me['acts'],
+                'roles'         => array_map(function ($r) {
+                    return [
+                        'id'    => (int)$r['id'],
+                        'name'  => $r['name'],
+                        'kind'  => $r['kind'],
+                        'base'  => $r['base'],
+                        'status'=> (int)$r['status'],
+                    ];
+                }, role_all()),
                 'readonly'      => !in_array('voucher.edit', $me['acts'], true),
                 'locked'        => session_locked(),
                 'company_name'  => opt_get('company_name', '示例有限公司'),
@@ -185,9 +194,15 @@ guard_act($act);
                     'period'  => page_size_option('period'),
                     'log'     => page_size_option('log'),
                     'backup'  => page_size_option('backup'),
+                    'user'    => page_size_option('user'),
                 ],
                 'approval'      => [
                     'enabled' => $apCfg['enabled'],
+                    'mode' => $apCfg['mode'],
+                    'mode_text' => approval_mode_text($apCfg['mode']),
+                    'family' => $apCfg['family'],
+                    'unit' => $apCfg['unit'],
+                    'allow_self' => $apCfg['allow_self'],
                     'finance_uid' => $apCfg['finance_uid'],
                     'leader_uid' => $apCfg['leader_uid'],
                     'threshold' => $apCfg['threshold_text'],
@@ -214,16 +229,21 @@ guard_act($act);
             // 审批待办按“全部未结/已建期间”统计：工作台只显示本期账务，但审批不能因为切换期间被漏掉
             $apCnt = db()->query("SELECT COUNT(*) FROM ll_voucher WHERE status='posted' AND approval_status='pending'");
             $pendingApproval = (int)$apCnt->fetchColumn();
-            // 当前登录人真正待办的审批节点（不含自己录入的凭证）
-            $mineCnt = db()->prepare("SELECT COUNT(*)
+            // 当前登录人真正待办的审批节点；是否含自己录入的凭证由「允许自审」开关决定
+            $allowSelf = approval_config()['allow_self'];
+            $mineCntSql = "SELECT COUNT(*)
                     FROM ll_voucher v
                     INNER JOIN ll_voucher_approval a
                        ON a.voucher_id = v.id AND a.round_no = v.approval_round
                    WHERE v.status='posted' AND v.approval_status='pending'
-                     AND a.status='pending' AND a.approver_id = ? AND v.user_id <> ?");
-            $mineCnt->execute([(int)$u['id'], (int)$u['id']]);
+                     AND a.status='pending' AND a.approver_id = ?";
+            if (!$allowSelf) {
+                $mineCntSql .= ' AND v.user_id <> ?';
+            }
+            $mineCnt = db()->prepare($mineCntSql);
+            $mineCnt->execute($allowSelf ? [(int)$u['id']] : [(int)$u['id'], (int)$u['id']]);
             $pendingMine = (int)$mineCnt->fetchColumn();
-            $todoSt = db()->prepare("SELECT v.id, v.period, v.voucher_no, v.voucher_date, v.total_debit, v.maker,
+            $todoSql = "SELECT v.id, v.period, v.voucher_no, v.voucher_date, v.total_debit, v.maker,
                         a.id AS step_id, a.step_type, a.created_at AS step_created_at,
                         COALESCE(NULLIF(u.real_name, ''), u.username, v.maker) AS maker_name,
                         (SELECT GROUP_CONCAT(DISTINCT e.summary ORDER BY e.line_no SEPARATOR '；')
@@ -233,10 +253,13 @@ guard_act($act);
                        ON a.voucher_id = v.id AND a.round_no = v.approval_round
                     LEFT JOIN ll_user u ON u.id = v.user_id
                    WHERE v.status='posted' AND v.approval_status='pending'
-                     AND a.status='pending' AND a.approver_id = ? AND v.user_id <> ?
-                   ORDER BY a.created_at DESC, v.id DESC
-                   LIMIT 20");
-            $todoSt->execute([(int)$u['id'], (int)$u['id']]);
+                     AND a.status='pending' AND a.approver_id = ?";
+            if (!$allowSelf) {
+                $todoSql .= ' AND v.user_id <> ?';
+            }
+            $todoSql .= ' ORDER BY a.created_at DESC, v.id DESC LIMIT 20';
+            $todoSt = db()->prepare($todoSql);
+            $todoSt->execute($allowSelf ? [(int)$u['id']] : [(int)$u['id'], (int)$u['id']]);
             $approvalTodos = [];
             foreach ($todoSt->fetchAll() as $t) {
                 $approvalTodos[] = [
@@ -528,7 +551,37 @@ guard_act($act);
             }
             log_write($isNew ? 'account.create' : 'account.update', 'account', '科目 ' . $code . ' ' . $name,
                 ($isNew ? '新增' : '修改') . '科目，类型 ' . (TYPE_TEXT[$type] ?? $type) . '，余额方向 ' . ($direction === 1 ? '借' : '贷'));
-            ok(['id' => $id], '保存成功');
+
+            // 新增明细科目后，上级科目变成汇总科目；若已有凭证直接用了上级科目，记账会被拦下，这里提前告知
+            $note = '';
+            if ($parent > 0) {
+                $qs = db()->prepare('SELECT v.status AS st, COUNT(DISTINCT v.id) AS cnt FROM ll_entry e JOIN ll_voucher v ON v.id = e.voucher_id WHERE e.account_id = ? GROUP BY v.status');
+                $qs->execute([$parent]);
+                $draft = 0;
+                $posted = 0;
+                foreach ($qs->fetchAll() as $r) {
+                    if ($r['st'] === 'draft') {
+                        $draft = (int)$r['cnt'];
+                    } elseif ($r['st'] === 'posted') {
+                        $posted = (int)$r['cnt'];
+                    }
+                }
+                if ($draft + $posted > 0) {
+                    $pn = db()->prepare('SELECT code, name FROM ll_account WHERE id = ?');
+                    $pn->execute([$parent]);
+                    $prow = $pn->fetch();
+                    $pname = $prow ? ($prow['code'] . ' ' . $prow['name']) : ('#' . $parent);
+                    $parts = [];
+                    if ($draft > 0) {
+                        $parts[] = '草稿 ' . $draft . ' 张';
+                    }
+                    if ($posted > 0) {
+                        $parts[] = '已记账 ' . $posted . ' 张';
+                    }
+                    $note = '；该明细已生效。提示：上级科目「' . $pname . '」目前仍有凭证直接使用它（' . implode('、', $parts) . '），这些凭证需要改选明细科目后才能记账';
+                }
+            }
+            ok(['id' => $id], '保存成功' . $note);
         }
 
         case 'account.delete': {
@@ -598,12 +651,16 @@ guard_act($act);
             } elseif ($approval === 'pending') {
                 $where[] = "v.status = 'posted' AND v.approval_status = 'pending'";
             } elseif ($approval === 'mine') {
-                $where[] = "v.status = 'posted' AND v.approval_status = 'pending'
-                            AND v.user_id <> ?
-                            AND EXISTS (SELECT 1 FROM ll_voucher_approval a
+                // 允许自审时，自己录入的凭证也会出现在「待我审批」里
+                $allowSelfList = approval_config()['allow_self'];
+                $where[] = "v.status = 'posted' AND v.approval_status = 'pending'"
+                            . ($allowSelfList ? '' : ' AND v.user_id <> ?')
+                            . " AND EXISTS (SELECT 1 FROM ll_voucher_approval a
                                          WHERE a.voucher_id = v.id AND a.round_no = v.approval_round
                                            AND a.status = 'pending' AND a.approver_id = ?)";
-                $params[] = (int)$me['id'];
+                if (!$allowSelfList) {
+                    $params[] = (int)$me['id'];
+                }
                 $params[] = (int)$me['id'];
             } elseif (in_array($approval, ['approved', 'rejected'], true)) {
                 $where[]  = 'v.approval_status = ?';
@@ -637,6 +694,7 @@ guard_act($act);
             $sqlWhere = implode(' AND ', $where);
             $whereSql = $sqlWhere === '' ? '' : ' WHERE ' . $sqlWhere;
 
+            $apEnabled = approval_config()['enabled'];
             $cs = db()->prepare('SELECT COUNT(*) FROM ll_voucher v' . $whereSql);
             $cs->execute($params);
             $count = (int)$cs->fetchColumn();
@@ -645,9 +703,36 @@ guard_act($act);
                 $page = $totalPages;
             }
 
+            // 列排序：列名走白名单，默认「最新（id 最大）在前」，与凭证号流水顺序一致
+            $sortMap = [
+                'voucher_no' => 'v.voucher_no',
+                'date'       => 'v.voucher_date',
+                'summary'    => 'summary',
+                'amount'     => 'v.total_debit',
+                'lines'      => 'line_count',
+                'attachment' => 'v.attachment',
+                'status'     => 'v.status',
+                'approval'   => 'v.approval_status',
+                'maker'      => 'v.maker',
+            ];
+            $sortKey = (string)inp('sort', '');
+            $orderRaw = strtolower((string)inp('order', ''));
+            $orderDir = $orderRaw === 'asc' ? 'ASC' : 'DESC';
+            if ($sortKey === 'voucher_no') {
+                // 凭证号排序：按数值大小比（'10' 要排在 '9' 之后，不能按字符串），
+                // 还没记账（没号）的草稿按「最新录入」排在同侧最前，不会沉到最后一页
+                $orderBy = "(v.voucher_no IS NULL OR v.voucher_no = '') " . $orderDir
+                         . ', CAST(v.voucher_no AS UNSIGNED) ' . $orderDir . ', v.voucher_no ' . $orderDir . ', v.id DESC';
+            } elseif (isset($sortMap[$sortKey])) {
+                $orderBy = $sortMap[$sortKey] . ' ' . $orderDir . ', v.id DESC';
+            } else {
+                $orderBy = 'v.id DESC';
+            }
+
             $sql = 'SELECT v.*, (SELECT GROUP_CONCAT(DISTINCT e.summary ORDER BY e.line_no SEPARATOR \'；\') FROM ll_entry e WHERE e.voucher_id = v.id) AS summary,
+                           (SELECT COUNT(*) FROM ll_entry e WHERE e.voucher_id = v.id) AS line_count,
                            (SELECT COUNT(*) FROM ll_attach a WHERE a.voucher_id = v.id) AS attach_count
-                    FROM ll_voucher v' . $whereSql . ' ORDER BY v.voucher_date DESC, v.id DESC LIMIT ' . (($page - 1) * $limit) . ',' . $limit;
+                    FROM ll_voucher v' . $whereSql . ' ORDER BY ' . $orderBy . ' LIMIT ' . (($page - 1) * $limit) . ',' . $limit;
             $st = db()->prepare($sql);
             $st->execute($params);
 
@@ -670,6 +755,7 @@ guard_act($act);
                     'summary'      => mb_substr((string)$r['summary'], 0, 60),
                     'amount'       => fmt_cents(to_cents($r['total_debit'])),
                     'attachment'   => (int)$r['attachment'],
+                    'line_count'   => (int)($r['line_count'] ?? 0),
                     'attach_count' => (int)($r['attach_count'] ?? 0),
                     'status'       => $r['status'],
                     'status_text'  => $statusText[$r['status']] ?? $r['status'],
@@ -690,7 +776,7 @@ guard_act($act);
                     'can_reject'   => $canActCurrent,
                     'can_withdraw' => $canWithdraw,
                     'can_submit'   => $r['status'] === 'posted' && ($r['approval_status'] ?? 'none') === 'none'
-                                      && $mine,
+                                      && $mine && $apEnabled,
                     'can_unapprove' => $r['status'] === 'posted' && ($r['approval_status'] ?? 'none') !== 'none'
                                       && (string)$me['role'] === 'admin',
                     'poster'       => $r['poster'],
@@ -753,7 +839,8 @@ guard_act($act);
                                 && !approval_has_approved_step((int)$v['id'], (int)$v['approval_round']);
             $v['can_submit'] = (string)$v['status'] === 'posted'
                                 && (string)$v['approval_status'] === 'none'
-                                && $v['mine'];
+                                && $v['mine']
+                                && approval_config()['enabled'];
             $v['can_unapprove'] = (string)$v['status'] === 'posted'
                                   && (string)$v['approval_status'] !== 'none'
                                   && (string)$me['role'] === 'admin';
@@ -884,8 +971,72 @@ guard_act($act);
             log_write('voucher.approve', 'voucher',
                 '凭证 ' . $v['period'] . ' · ' . ($v['voucher_no'] !== '' ? $v['voucher_no'] : '#' . $vid),
                 $detail);
-            $msg = !empty($res['approved']) ? '终审通过，凭证已锁定' : '财务审核通过，已转单位领导终审';
+            $cfgAp = approval_config();
+            if (!empty($res['approved'])) {
+                $msg = $cfgAp['family'] ? '审批通过，凭证已锁定' : '审批通过（含终审），凭证已锁定';
+            } else {
+                $msg = '财务审核通过，已转单位领导终审';
+            }
             ok($res, $msg);
+        }
+
+        // 批量审批：逐张走当前节点，失败的单张跳过并回传原因
+        case 'voucher.approve_batch': {
+            $me = require_role(['admin', 'accountant']);
+            $ids = inp('ids', []);
+            if (!is_array($ids)) {
+                fail('请先勾选要审批的凭证');
+            }
+            $ids = array_values(array_unique(array_map('intval', $ids)));
+            $ids = array_values(array_filter($ids, function ($x) { return $x > 0; }));
+            if (!$ids) {
+                fail('请先勾选要审批的凭证');
+            }
+            if (count($ids) > 200) {
+                fail('一次最多批量审批 200 张凭证');
+            }
+            $cfg = approval_config();
+            if (!$cfg['enabled']) {
+                fail('当前「审批方式」是「不需要审批」，没有需要审批的凭证（历史审批中的凭证可单张处理）');
+            }
+            $approved = 0;
+            $failed = [];
+            $doneList = [];
+            foreach ($ids as $vid) {
+                $no = '#' . $vid;
+                try {
+                    $row = voucher_get($vid);
+                    $no = (string)$row['period'] . ' · ' . ($row['voucher_no'] !== '' ? $row['voucher_no'] : '#' . $vid);
+                    $res = voucher_approve_step_raw($vid, $me, 0);
+                    $approved++;
+                    $detail = ($res['stage_label'] ?? '审批') . '通过，审批人 ' . ($me['real_name'] !== '' ? $me['real_name'] : $me['username']);
+                    if (!empty($res['approved'])) {
+                        $detail .= '；整张凭证审批通过，录入人此后不能修改';
+                    } else {
+                        $detail .= '；转下一节点 ' . ($res['current'] ?? '');
+                    }
+                    $doneList[] = $no;
+                    log_write('voucher.approve', 'voucher', '凭证 ' . $no, $detail . '（批量审批）');
+                } catch (Throwable $e) {
+                    $failed[] = ['id' => $vid, 'no' => $no, 'msg' => $e->getMessage()];
+                }
+            }
+            $failText = '';
+            if ($failed) {
+                $parts = [];
+                foreach (array_slice($failed, 0, 3) as $f) {
+                    $parts[] = $f['no'] . '（' . $f['msg'] . '）';
+                }
+                $failText = implode('；', $parts) . (count($failed) > 3 ? ' 等 ' . count($failed) . ' 张' : '');
+            }
+            if ($approved > 0 && !$failed) {
+                $msg = '批量审批完成：' . $approved . ' 张已通过';
+            } elseif ($approved > 0) {
+                $msg = '批量通过 ' . $approved . ' 张，' . count($failed) . ' 张未处理：' . $failText;
+            } else {
+                fail('这 ' . count($failed) . ' 张都没能通过审批：' . $failText);
+            }
+            ok(['approved' => $approved, 'failed' => $failed, 'done' => $doneList], $msg);
         }
 
         case 'voucher.reject': {
@@ -1083,7 +1234,8 @@ guard_act($act);
             require_role(['admin']);
             $page = max(1, (int)inp('page', 1));
             $limit = min(100, max(5, (int)inp('limit', page_size_option('backup'))));
-            $d = backup_list($page, $limit);
+            $order = strtolower((string)inp('order', 'desc')) === 'asc' ? 'asc' : 'desc';
+            $d = backup_list($page, $limit, $order);
             $st = db()->query("SELECT created_at FROM ll_backup WHERE type='auto' ORDER BY id DESC LIMIT 1");
             $lastAuto = (string)$st->fetchColumn();
             json_out([
@@ -1094,6 +1246,7 @@ guard_act($act);
                 'page' => $d['page'],
                 'pages' => $d['pages'],
                 'limit' => $d['limit'],
+                'order' => $order,
                 'schedule' => [
                     'enabled' => opt_get('backup_enabled', '0') === '1',
                     'time' => opt_get('backup_time', '02:00'),
@@ -1331,7 +1484,7 @@ guard_act($act);
             }
 
             // 列表每页条数：会计科目 / 期初余额 / 凭证查询 / 明细账 / 期末处理 / 操作日志 / 数据库备份（5～100 条）
-            foreach (['account', 'opening', 'voucher', 'detail', 'period', 'log', 'backup'] as $pk) {
+            foreach (['account', 'opening', 'voucher', 'detail', 'period', 'log', 'backup', 'user'] as $pk) {
                 $pv = inp('page_size_' . $pk, null);
                 if ($pv === null || $pv === '') {
                     continue;
@@ -1343,13 +1496,17 @@ guard_act($act);
                 opt_set('page_size_' . $pk, (string)$pn);
             }
 
-            // 分级审批设置：财务审核人 + 金额阈值 + 单位领导终审人
-            $apEnabled = inp('approval_enabled', null);
+            // 审批设置：三种模式单选（不需要审批 / 家庭审批 / 单位审批）
+            $apMode = inp('approval_mode', null);
             $apFinance = inp('approval_finance_uid', null);
             $apLeader  = inp('approval_leader_uid', null);
             $apThreshold = inp('approval_leader_threshold', null);
-            if ($apEnabled !== null) {
-                $enabled = ((int)$apEnabled === 1) ? '1' : '0';
+            $apAllowSelf = inp('approval_allow_self', null);
+            if ($apMode !== null) {
+                $mode = trim((string)$apMode);
+                if (!in_array($mode, ['off', 'family', 'unit'], true)) {
+                    fail('审批方式只能是「不需要审批 / 家庭审批 / 单位审批」三者之一');
+                }
                 $financeId = $apFinance === null ? (int)opt_get('approval_finance_uid', '0') : (int)$apFinance;
                 $leaderId  = $apLeader === null ? (int)opt_get('approval_leader_uid', '0') : (int)$apLeader;
                 $thresholdRaw = $apThreshold === null ? opt_get('approval_leader_threshold', '5000.00') : trim((string)$apThreshold);
@@ -1360,17 +1517,23 @@ guard_act($act);
                 if ($thresholdCents < 0) {
                     fail('单位领导终审金额阈值不能为负数');
                 }
-                if ($enabled === '1') {
+                if ($mode !== 'unit') {
+                    $leaderId = 0;
+                }
+                if ($mode !== 'off') {
                     $fin = approval_active_user($financeId);
                     if (!$fin) {
-                        fail('启用分级审批前，请选择启用的财务审核人');
+                        fail($mode === 'family' ? '家庭审批需要选择财务审核人（家庭记账里通常就是家里的记账负责人）'
+                                               : '单位审批需要选择财务审核人');
                     }
                     if (!in_array((string)$fin['role'], ['admin', 'accountant'], true)) {
                         fail('财务审核人必须是管理员或会计角色');
                     }
+                }
+                if ($mode === 'unit') {
                     $lead = approval_active_user($leaderId);
                     if (!$lead) {
-                        fail('启用分级审批前，请选择启用的单位领导终审人');
+                        fail('单位审批需要选择单位领导终审人');
                     }
                     if (!in_array((string)$lead['role'], ['admin', 'accountant'], true)) {
                         fail('单位领导终审人必须是管理员或会计角色');
@@ -1379,7 +1542,23 @@ guard_act($act);
                         fail('财务审核人与单位领导终审人不能是同一人');
                     }
                 }
-                opt_set('approval_enabled', $enabled);
+                $allowSelf = ($apAllowSelf === null)
+                    ? opt_get('approval_allow_self', $mode === 'family' ? '1' : '0')
+                    : (((int)$apAllowSelf === 1) ? '1' : '0');
+                opt_set('approval_mode', $mode);
+                opt_set('approval_enabled', $mode === 'off' ? '0' : '1');   // 兼容旧字段与旧前端
+                // 关闭审批时把在途审批直接收尾，页面上不再残留「审批中 / 撤销流程」按钮
+                $closedCnt = 0;
+                if ($mode === 'off') {
+                    $closedCnt = (int)db()->query("SELECT COUNT(*) FROM ll_voucher WHERE approval_status='pending'")->fetchColumn();
+                    if ($closedCnt > 0) {
+                        db()->exec("UPDATE ll_voucher_approval SET status='cancelled'
+                                     WHERE status IN ('pending','waiting')");
+                        db()->exec("UPDATE ll_voucher SET approval_status='none', approval_current=''
+                                     WHERE approval_status='pending'");
+                    }
+                }
+                opt_set('approval_allow_self', $allowSelf);
                 opt_set('approval_finance_uid', (string)$financeId);
                 opt_set('approval_leader_uid', (string)$leaderId);
                 opt_set('approval_leader_threshold', fmt_cents($thresholdCents));
@@ -1389,12 +1568,18 @@ guard_act($act);
                       'icp_no' => 'ICP 备案', 'police_no' => '公安备案', 'voucher_no_rule' => '凭证号规则',
                       'login_captcha' => '登录验证码', 'lock_minutes' => '锁屏空闲',
                       'page_size_voucher' => '凭证列表每页条数', 'page_size_detail' => '明细账每页条数', 'page_size_backup' => '备份列表每页条数',
-                      'approval_enabled' => '分级审批开关', 'approval_finance_uid' => '财务审核人',
-                      'approval_leader_uid' => '单位领导终审人', 'approval_leader_threshold' => '终审金额阈值'] as $k => $label) {
+                      'page_size_user' => '账号列表每页条数',
+                      'approval_mode' => '审批方式', 'approval_allow_self' => '允许自审',
+                      'approval_finance_uid' => '财务审核人', 'approval_leader_uid' => '单位领导终审人',
+                      'approval_leader_threshold' => '终审金额阈值'] as $k => $label) {
                 if (inp($k, null) !== null) { $changed[] = $label; }
             }
+            if (!empty($closedCnt)) {
+                log_write('setting.save', 'setting', '系统设置',
+                    '关闭凭证审批，结束在途审批 ' . $closedCnt . ' 张');
+            }
             log_write('setting.save', 'setting', '系统设置', '修改：' . implode('、', $changed));
-            ok(null, '已保存');
+            ok(null, '已保存' . (!empty($closedCnt) ? '；已结束在途审批 ' . $closedCnt . ' 张' : ''));
         }
 
         // ---------------- 个人主题（只保存当前账号，不影响其他账号） ----------------
@@ -1548,18 +1733,178 @@ guard_act($act);
             ]);
         }
 
+        case 'roles.list': {
+            $me = require_login();
+            require_role(['admin']);
+            $rows = role_all();
+            $cnt = [];
+            $st = db()->query('SELECT role_id, COUNT(*) c FROM ll_user WHERE role_id IS NOT NULL GROUP BY role_id');
+            foreach ($st->fetchAll() as $r) {
+                $cnt[(int)$r['role_id']] = (int)$r['c'];
+            }
+            $defs = [
+                'admin'      => role_default_perms('admin'),
+                'accountant' => role_default_perms('accountant'),
+                'viewer'     => role_default_perms('viewer'),
+            ];
+            $out = [];
+            foreach ($rows as $r) {
+                $declared = role_declared_perms($r);
+                $eff = $declared !== null
+                    ? [
+                        'menus' => $declared['menus'] === null ? $defs[$r['base']]['menus'] : $declared['menus'],
+                        'acts'  => $declared['acts']  === null ? $defs[$r['base']]['acts']  : $declared['acts'],
+                    ]
+                    : $defs[$r['base']];
+                $out[] = [
+                    'id'     => (int)$r['id'],
+                    'name'   => $r['name'],
+                    'kind'   => $r['kind'],
+                    'base'   => $r['base'],
+                    'base_text' => user_role_label(0, (string)$r['base']),
+                    'perms'  => $declared === null ? null : $declared['menus'],
+                    'acts'   => $declared === null ? null : $declared['acts'],
+                    'menus'  => $eff['menus'],
+                    'acts_eff' => $eff['acts'],
+                    'remark' => $r['remark'],
+                    'status' => (int)$r['status'],
+                    'sort'   => (int)$r['sort'],
+                    'users'  => $cnt[(int)$r['id']] ?? 0,
+                    'created_at' => $r['created_at'],
+                ];
+            }
+            ok($out);
+        }
+
+        case 'roles.save': {
+            $me = require_login();
+            require_role(['admin']);
+            $id     = (int)inp('id', 0);
+            $name   = trim((string)inp('name', ''));
+            $base   = (string)inp('base', 'accountant');
+            $perms  = inp('perms', null);
+            $acts   = inp('acts', null);
+            $remark = trim((string)inp('remark', ''));
+            $status = (int)inp('status', 1) === 1 ? 1 : 0;
+            $sort   = (int)inp('sort', 0);
+
+            if ($name === '' || mb_strlen($name) > 50) {
+                fail('角色名称必填，且不超过 50 个字');
+            }
+            if (mb_strlen($remark) > 200) {
+                fail('备注不能超过 200 个字');
+            }
+            if (!in_array($base, ['admin', 'accountant', 'viewer'], true)) {
+                fail('基础角色只能是 管理员 / 会计 / 只读');
+            }
+            if (is_array($perms)) {
+                $perms = array_values(array_intersect(menu_list(), array_map('strval', $perms)));
+            } else {
+                $perms = null;
+            }
+            if (is_array($acts)) {
+                $acts = array_values(array_intersect(act_list(), array_map('strval', $acts)));
+            } else {
+                $acts = null;
+            }
+            // 非管理员类角色不允许拥有系统设置/备份
+            if ($base !== 'admin') {
+                if ($perms !== null) { $perms = array_values(array_diff($perms, ['setting', 'backup'])); }
+                if ($acts !== null) { $acts = array_values(array_diff($acts, ['setting.save'])); }
+            }
+
+            $st = db()->prepare('SELECT id, name, kind, base FROM ll_role WHERE name = ? AND id <> ?');
+            $st->execute([$name, $id]);
+            if ($st->fetch()) {
+                fail('已存在同名角色');
+            }
+
+            if ($id <= 0) {
+                db()->prepare('INSERT INTO ll_role (name, kind, base, perms, acts, remark, status, sort, updated_at) VALUES (?,?,?,?,?,?,?,?,NOW())')
+                    ->execute([$name, 'custom', $base,
+                        $perms === null ? null : json_encode($perms), $acts === null ? null : json_encode($acts),
+                        $remark, $status, $sort]);
+                $newId = (int)db()->lastInsertId();
+                log_write('role.create', 'role', '角色 ' . $name, '新增角色，基础角色 ' . user_role_label(0, $base));
+                ok(['id' => $newId], '角色已创建');
+            }
+
+            $row = role_fetch($id);
+            if (!$row) {
+                fail('角色不存在');
+            }
+            if ($row['kind'] === 'builtin') {
+                fail('内置角色不能改名或改基础类型，请另建角色');
+            }
+            db()->prepare('UPDATE ll_role SET name=?, base=?, perms=?, acts=?, remark=?, status=?, sort=?, updated_at=NOW() WHERE id=?')
+                ->execute([$name, $base,
+                    $perms === null ? null : json_encode($perms), $acts === null ? null : json_encode($acts),
+                    $remark, $status, $sort, $id]);
+            // 基础角色变了，已挂在该角色上的账号 role 字段要跟着改，否则管理员类接口会错判
+            if ((string)$row['base'] !== $base) {
+                db()->prepare('UPDATE ll_user SET role = ? WHERE role_id = ?')->execute([$base, $id]);
+            }
+            log_write('role.update', 'role', '角色 ' . $name, '修改角色，基础角色 ' . user_role_label(0, $base) . '，状态 ' . ($status === 1 ? '启用' : '停用'));
+            ok(['id' => $id], '已保存');
+        }
+
+        case 'roles.delete': {
+            $me = require_login();
+            require_role(['admin']);
+            $id = (int)inp('id', 0);
+            $row = role_fetch($id);
+            if (!$row) {
+                fail('角色不存在');
+            }
+            if ($row['kind'] === 'builtin') {
+                fail('内置角色不能删除');
+            }
+            $st = db()->prepare('SELECT COUNT(*) FROM ll_user WHERE role_id = ?');
+            $st->execute([$id]);
+            $used = (int)$st->fetchColumn();
+            if ($used > 0) {
+                fail('还有 ' . $used . ' 个账号使用该角色，请先把这些账号改到别的角色');
+            }
+            db()->prepare('DELETE FROM ll_role WHERE id = ?')->execute([$id]);
+            log_write('role.delete', 'role', '角色 ' . $row['name'], '删除角色');
+            ok([], '角色已删除');
+        }
+
         case 'users.list': {
             $me = require_login();
-            $rows = db()->query('SELECT id, username, real_name, avatar, role, status, perms, acts, last_login, created_at FROM ll_user ORDER BY id')->fetchAll();
+            // 分页 + 最新添加的账号在最前（v3.2.4）
+            $page  = max(1, (int)inp('page', 1));
+            $limit = min(100, max(5, (int)inp('limit', page_size_option('user'))));
+            $count = (int)db()->query('SELECT COUNT(*) FROM ll_user')->fetchColumn();
+            // all=1：审批人下拉这类需要完整账号清单的调用，不分页
+            if ((int)inp('all', 0) === 1) {
+                $limit = max(1, $count);
+                $page = 1;
+            }
+            $pages = max(1, (int)ceil($count / $limit));
+            if ($page > $pages) {
+                $page = $pages;
+            }
+            $offset = ($page - 1) * $limit;
+            $rows = db()->query('SELECT id, username, real_name, avatar, role, role_id, status, perms, acts, last_login, created_at
+                                 FROM ll_user ORDER BY id DESC LIMIT ' . (int)$limit . ' OFFSET ' . (int)$offset)->fetchAll();
+            $roleMap = [];
+            foreach (role_all() as $rr) {
+                $roleMap[(int)$rr['id']] = $rr;
+            }
             $out = [];
             foreach ($rows as $r) {
                 $p = perms_of((int)$r['id'], (string)$r['role']);
+                $rid = (int)($r['role_id'] ?? 0);
+                $rname = isset($roleMap[$rid]) ? (string)$roleMap[$rid]['name'] : ($rid > 0 ? '未知名角色' : '');
                 $out[] = [
                     'id'        => (int)$r['id'],
                     'username'  => $r['username'],
                     'real_name' => $r['real_name'],
                     'avatar'    => avatar_url((string)$r['avatar']),
                     'role'      => $r['role'],
+                    'role_id'   => $rid,
+                    'role_name' => $rname,
                     'status'    => (int)$r['status'],
                     'custom'    => ($r['perms'] !== null || $r['acts'] !== null),
                     'menus'     => $p['menus'],
@@ -1569,7 +1914,15 @@ guard_act($act);
                     'is_me'     => ((int)$r['id'] === (int)$me['id']),
                 ];
             }
-            ok($out);
+            json_out([
+                'code'  => 0,
+                'msg'   => '',
+                'data'  => $out,
+                'total' => $count,
+                'page'  => $page,
+                'pages' => $pages,
+                'limit' => $limit,
+            ]);
         }
 
         case 'users.save': {
@@ -1577,12 +1930,26 @@ guard_act($act);
             $id       = (int)inp('id', 0);
             $username = trim((string)inp('username', ''));
             $realName = trim((string)inp('real_name', ''));
+            $roleId   = (int)inp('role_id', 0);
             $role     = (string)inp('role', 'accountant');
             $status   = (int)inp('status', 1) === 1 ? 1 : 0;
             $pwd      = (string)inp('password', '');
             $perms    = inp('perms', null);
             $acts     = inp('acts', null);
 
+            // 角色：选了角色定义就以定义里的 base 为准（避免前端传错导致权限错位）
+            if ($roleId > 0) {
+                $roleRow = role_fetch($roleId);
+                if (!$roleRow) {
+                    fail('角色不存在，请刷新后重选');
+                }
+                if ((int)$roleRow['status'] !== 1) {
+                    fail('角色「' . $roleRow['name'] . '」已停用，不能分配给账号');
+                }
+                $role = (string)$roleRow['base'];
+            } else {
+                $roleId = 0;
+            }
             if (!in_array($role, ['admin', 'accountant', 'viewer'], true)) {
                 fail('角色只能是 admin / accountant / viewer');
             }
@@ -1618,11 +1985,11 @@ guard_act($act);
                 if ($st->fetchColumn()) {
                     fail('账号已存在');
                 }
-                db()->prepare('INSERT INTO ll_user (username, password, real_name, role, status, perms, acts) VALUES (?,?,?,?,?,?,?)')
-                    ->execute([$username, password_hash($pwd, PASSWORD_DEFAULT), $realName, $role, $status,
+                db()->prepare('INSERT INTO ll_user (username, password, real_name, role, role_id, status, perms, acts) VALUES (?,?,?,?,?,?,?,?)')
+                    ->execute([$username, password_hash($pwd, PASSWORD_DEFAULT), $realName, $role, $roleId ?: null, $status,
                         $perms === null ? null : json_encode($perms), $acts === null ? null : json_encode($acts)]);
                 $newId = (int)db()->lastInsertId();
-                log_write('user.create', 'user', '账号 ' . $username, '新增账号，姓名 ' . ($realName !== '' ? $realName : '—') . '，角色 ' . $role);
+                log_write('user.create', 'user', '账号 ' . $username, '新增账号，姓名 ' . ($realName !== '' ? $realName : '—') . '，角色 ' . user_role_label($roleId, $role));
                 ok(['id' => $newId], '账号已创建');
             }
 
@@ -1651,15 +2018,15 @@ guard_act($act);
                 fail($perr);
             }
 
-            db()->prepare('UPDATE ll_user SET username=?, real_name=?, role=?, status=?, perms=?, acts=? WHERE id=?')
-                ->execute([$username, $realName, $role, $status,
+            db()->prepare('UPDATE ll_user SET username=?, real_name=?, role=?, role_id=?, status=?, perms=?, acts=? WHERE id=?')
+                ->execute([$username, $realName, $role, $roleId ?: null, $status,
                     $perms === null ? null : json_encode($perms),
                     $acts === null ? null : json_encode($acts), $id]);
 
             if ($pwd !== '') {
                 db()->prepare('UPDATE ll_user SET password = ? WHERE id = ?')->execute([password_hash($pwd, PASSWORD_DEFAULT), $id]);
             }
-            $detail = '修改账号，角色 ' . $role . '，状态 ' . ($status === 1 ? '启用' : '停用');
+            $detail = '修改账号，角色 ' . user_role_label($roleId, $role) . '，状态 ' . ($status === 1 ? '启用' : '停用');
             if ($pwd !== '') { $detail .= '，同时重置密码'; }
             if ($perms !== null || $acts !== null) { $detail .= '，自定义权限'; }
             log_write('user.update', 'user', '账号 ' . $username, $detail);

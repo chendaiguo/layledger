@@ -1119,3 +1119,74 @@ body {
   .ll-restore-meta { align-items: flex-start; }
   .ll-restore-meta #llRestoreStage { max-width: 75%; }
 }
+
+/* ---------- v3.1.7 汇总科目改选提示 ---------- */
+.ll-stale-bar {
+  display: flex; align-items: center; gap: 8px;
+  margin: 0 0 10px; padding: 8px 12px;
+  border: 1px solid #ffd8a8; border-radius: 6px;
+  background: #fff8e9; color: #ad6800;
+  font-size: 13px; line-height: 1.6;
+}
+.ll-stale-bar .layui-icon { color: #fa8c16; font-size: 16px; }
+.ll-stale-bar #staleText { flex: 1; word-break: break-all; }
+.ll-stale-bar .layui-btn { flex: none; }
+
+.ll-stalefix { padding: 4px 18px 8px; }
+.ll-stalefix-row { margin-top: 12px; }
+.ll-stalefix-head { font-size: 13px; color: var(--ll-text-2); margin-bottom: 6px; }
+.ll-stalefix-row .layui-input { height: 34px; }
+.ll-stalefix-empty { font-size: 12px; color: #d4380d; }
+.ll-stalefix-tip { margin-top: 14px; font-size: 12px; color: var(--ll-muted); }
+
+/* ---------- v3.1.9 科目层级显示 ---------- */
+.ll-tree-mark { color: #b4bccc; font-size: 12px; }
+.ll-form-tip { margin-top: 6px; font-size: 12px; line-height: 1.6; color: var(--ll-muted); }
+
+/* ---- 审批方式三选一 ---- */
+.ll-radio-group { display: flex; flex-wrap: wrap; gap: 10px 22px; align-items: center; flex: 1 1 auto; min-width: 0; }
+.ll-form-row-top { flex-wrap: wrap; }
+.ll-radio { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: #4a5361; cursor: pointer; user-select: none; white-space: nowrap; flex: 0 0 auto; }
+.ll-radio input { display: none; }
+.ll-radio i {
+  width: 16px; height: 16px; border-radius: 50%; border: 1px solid #c9d0db; background: #fff;
+  position: relative; transition: all .15s; flex: 0 0 auto;
+}
+.ll-radio input:checked + i { border-color: var(--ll-primary); }
+.ll-radio input:checked + i::after {
+  content: ''; position: absolute; left: 3px; top: 3px; width: 8px; height: 8px;
+  border-radius: 50%; background: var(--ll-primary);
+}
+.ll-radio input:checked ~ span { color: var(--ll-primary); font-weight: 600; }
+.ll-form-row-top { align-items: flex-start; }
+.ll-approval-hint {
+  margin: 0 0 12px 96px; padding: 9px 12px; border-radius: 8px; font-size: 12.5px; line-height: 1.7;
+  background: #f4f7fd; border: 1px solid #e3ebf9; color: #4a5361;
+}
+.ll-approval-hint.off { background: #f6f7f9; border-color: #e8ebf0; color: #6b7280; }
+.ll-approval-hint.family { background: #f2fbf5; border-color: #dcf0e3; color: #2f6b45; }
+.ll-approval-hint.unit { background: #f4f7fd; border-color: #e3ebf9; color: #33518c; }
+.ll-batch-result { padding: 14px 18px; font-size: 13px; line-height: 1.8; color: #4a5361; }
+.ll-batch-result .ll-batch-ok { color: #2f8f57; font-weight: 600; }
+.ll-batch-result .ll-batch-fail { color: #c0533f; font-weight: 600; margin-top: 6px; }
+.ll-batch-result ul { margin: 6px 0 0; padding-left: 18px; }
+.ll-batch-result li { margin-bottom: 4px; }
+.ll-row-check { width: 15px; height: 15px; cursor: pointer; accent-color: var(--ll-primary); }
+
+/* v3.2.2 复制凭证：选择要带入的分录 */
+.ll-copy-pick { padding: 2px 4px 0; }
+.ll-copy-pick-tip { font-size: 13px; color: #6b7280; line-height: 1.7; padding: 0 4px 6px; }
+.ll-copy-pick-tools { display: flex; align-items: center; gap: 14px; padding: 0 4px 8px; flex-wrap: wrap; }
+.ll-copy-pick-tools .ll-copy-sum { color: #6b7280; font-size: 12px; }
+.ll-copy-pick-tools .ok { color: #2f8f57; font-weight: 600; }
+.ll-copy-pick-tools .bad { color: #c0533f; font-weight: 600; }
+.ll-copy-table tbody tr:hover { background: #fafcff; }
+.ll-copy-table .num { text-align: right; }
+
+/* v3.2.4 列表列排序：可点表头 + 升降序箭头 */
+.ll-table th.ll-th-sort { cursor: pointer; user-select: none; white-space: nowrap; }
+.ll-table th.ll-th-sort:hover { background: #f2f6ff; color: var(--ll-primary); }
+.ll-th-sort .ll-sort-arrow { display: inline-block; margin-left: 4px; font-size: 11px; font-style: normal; color: #b8bec8; vertical-align: 1px; }
+.ll-th-sort .ll-sort-arrow.on { color: var(--ll-primary); font-weight: 700; }
+.ll-th-sort[data-sort="amount"] .ll-sort-arrow,
+.ll-th-sort[data-sort="summary"] .ll-sort-arrow { margin-left: 3px; }

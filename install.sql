@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS `ll_user` (
   `real_name`  VARCHAR(50)  NOT NULL DEFAULT '',
   `avatar`     VARCHAR(160) NOT NULL DEFAULT '' COMMENT '头像：相对 uploads 的路径',
   `role`       ENUM('admin','accountant','viewer') NOT NULL DEFAULT 'accountant',
+  `role_id`    INT UNSIGNED NULL COMMENT '角色定义 id（ll_role），NULL=按 role 内置默认',
   `status`     TINYINT      NOT NULL DEFAULT 1,
   `perms`      TEXT         NULL COMMENT '菜单权限 JSON 数组，NULL=按角色默认',
   `acts`       TEXT         NULL COMMENT '操作权限 JSON 数组，NULL=按角色默认',
@@ -25,6 +26,30 @@ CREATE TABLE IF NOT EXISTS `ll_user` (
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_username` (`username`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='用户';
+
+-- ---------- 角色 ----------
+CREATE TABLE IF NOT EXISTS `ll_role` (
+  `id`         INT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `name`       VARCHAR(50)  NOT NULL,
+  `kind`       ENUM('builtin','custom') NOT NULL DEFAULT 'custom' COMMENT '内置角色不可改名/删除',
+  `base`       ENUM('admin','accountant','viewer') NOT NULL DEFAULT 'accountant' COMMENT '基础角色：决定管理员特权与账号 role 字段',
+  `perms`      TEXT         NULL COMMENT '菜单权限 JSON；NULL=按 base 默认',
+  `acts`       TEXT         NULL COMMENT '操作权限 JSON；NULL=按 base 默认',
+  `remark`     VARCHAR(200) NOT NULL DEFAULT '',
+  `status`     TINYINT      NOT NULL DEFAULT 1,
+  `sort`       INT          NOT NULL DEFAULT 0,
+  `created_at` DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` DATETIME     NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_name` (`name`),
+  KEY `idx_kind` (`kind`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='角色（内置 + 自定义）';
+
+INSERT INTO `ll_role` (`id`,`name`,`kind`,`base`,`perms`,`acts`,`remark`,`status`,`sort`) VALUES
+(1,'管理员','builtin','admin',NULL,NULL,'系统内置：全部菜单与操作',1,1),
+(2,'会计','builtin','accountant',NULL,NULL,'系统内置：日常账务，不含系统设置',1,2),
+(3,'只读','builtin','viewer',NULL,NULL,'系统内置：只能查看报表与凭证',1,3)
+ON DUPLICATE KEY UPDATE `name`=`name`;
 
 -- ---------- 系统参数 ----------
 CREATE TABLE IF NOT EXISTS `ll_option` (
@@ -177,8 +202,8 @@ CREATE TABLE IF NOT EXISTS `ll_backup` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='数据库备份记录';
 
 -- ---------- 演示数据：管理员 ----------
-INSERT INTO `ll_user` (`username`,`password`,`real_name`,`role`) VALUES
-('admin', '$2y$10$r/yZ8nq26Mxd.wDLp68YYuY7Yy80D.npKQRluNcjKKmpdiYbWIEXC', '系统管理员', 'admin')
+INSERT INTO `ll_user` (`username`,`password`,`real_name`,`role`,`role_id`) VALUES
+('admin', '$2y$10$r/yZ8nq26Mxd.wDLp68YYuY7Yy80D.npKQRluNcjKKmpdiYbWIEXC', '系统管理员', 'admin', 1)
 ON DUPLICATE KEY UPDATE `username`=`username`;
 
 -- ---------- 演示数据：参数 ----------
@@ -203,6 +228,8 @@ INSERT INTO `ll_option` (`k`,`v`) VALUES
 ('backup_enabled',   '0'),
 ('backup_time',      '02:00'),
 ('start_period',   '2026-12'),
+('approval_mode', 'off'),
+('approval_allow_self', '0'),
 ('approval_enabled', '0'),
 ('approval_finance_uid', '0'),
 ('approval_leader_uid', '0'),

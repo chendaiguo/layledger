@@ -42,6 +42,8 @@ layui.use(['layer'], function () {
     openingBase: {},
     vPage: 1,
     vLimit: 20,
+    userPage: 1,
+    userLimit: 20,
     detailPage: 1,
     detailLimit: 20,
     periodPage: 1,
@@ -120,6 +122,36 @@ layui.use(['layer'], function () {
     }
     return '<div class="ll-pager-info">共 ' + total + ' ' + esc(unit) + '，第 ' + from + '～' + to + ' ' + esc(unit) + ' · 第 ' + page + ' / ' + pages + ' 页</div>' +
       '<div class="ll-pager-btns">' + btns + '</div>';
+  }
+
+  /**
+   * 可排序表头（v3.2.4）：同一套写法给凭证查询、数据库备份用。
+   * state 形如 {key:'voucher_no', order:'desc'}，默认按 state.default 初始化。
+   */
+  function sortHead(state, key, label, width, cls, center) {
+    var active = state.key === key;
+    var arrow = active ? (state.order === 'asc' ? '▲' : '▼') : '⇅';
+    var style = width ? ' style="width:' + width + '"' : '';
+    return '<th class="ll-th-sort' + (center ? ' center' : '') + (cls ? ' ' + cls : '') + '"' + style +
+      ' data-sort="' + key + '" title="点击按「' + label + '」排序（再点一次切换正序/倒序）">' +
+      esc(label) + '<i class="ll-sort-arrow' + (active ? ' on' : '') + '">' + arrow + '</i></th>';
+  }
+
+  function bindSortHeads(box, state, onChange) {
+    if (!box) return;
+    box.querySelectorAll('th[data-sort]').forEach(function (th) {
+      th.addEventListener('click', function () {
+        var key = th.getAttribute('data-sort');
+        if (state.key === key) {
+          state.order = state.order === 'asc' ? 'desc' : 'asc';
+        } else {
+          state.key = key;
+          // 新点一列默认先看「最新的/大的」，再点一次翻成升序
+          state.order = 'desc';
+        }
+        onChange();
+      });
+    });
   }
 
   function bindPager(box, pages, onChange) {
@@ -474,7 +506,8 @@ layui.use(['layer'], function () {
     { k: 'balance', t: '资产负债表' }, { k: 'profit', t: '利润表' },
     { k: 'period', t: '期末处理' }, { k: 'password', t: '修改密码' },
     { k: 'setting', t: '系统设置' },
-    { k: 'users', t: '账号权限' }, { k: 'logs', t: '操作日志' },
+    { k: 'users', t: '账号权限' }, { k: 'roles', t: '角色管理' },
+    { k: 'logs', t: '操作日志' },
     { k: 'backup', t: '数据库备份' }
   ];
   var ACT_OPTS = [
@@ -489,7 +522,7 @@ layui.use(['layer'], function () {
 
   function roleMenus(role) {
     if (role === 'viewer') return ['home', 'dashboard', 'password', 'vouchers', 'detail', 'trial', 'balance', 'profit'];
-    if (role === 'accountant') return MENU_OPTS.map(function (m) { return m.k; }).filter(function (k) { return k !== 'setting' && k !== 'users' && k !== 'logs' && k !== 'backup'; });
+    if (role === 'accountant') return MENU_OPTS.map(function (m) { return m.k; }).filter(function (k) { return k !== 'setting' && k !== 'users' && k !== 'roles' && k !== 'logs' && k !== 'backup'; });
     return MENU_OPTS.map(function (m) { return m.k; });
   }
   function roleActs(role) {
@@ -500,21 +533,27 @@ layui.use(['layer'], function () {
     return ACT_OPTS.map(function (a) { return a.k; });
   }
 
-  function loadUsers() {
-    api('users.list', {}, function (rows) {
+  function loadUsers(page) {
+    if (page) S.userPage = page;
+    api('users.list', { page: S.userPage || 1, limit: S.userLimit || 20 }, function (rows, res) {
+      S.userPage = (res && res.page) || 1;
+      var pages = (res && res.pages) || 1;
+      var total = (res && res.total) || rows.length;
       var html = '<table class="ll-table"><thead><tr>' +
         '<th style="width:130px">账号</th><th style="width:110px">姓名</th>' +
         '<th style="width:90px" class="center">角色</th><th>权限</th>' +
         '<th style="width:80px" class="center">状态</th><th style="width:150px">最后登录</th>' +
         '<th style="width:180px" class="center">操作</th></tr></thead><tbody>';
       rows.forEach(function (r) {
-        var permText = (r.custom ? '<span class="ll-badge posted">自定义</span> ' : '<span class="ll-badge draft">角色默认</span> ') +
+        var permText = (r.custom ? '<span class="ll-badge posted">账号自定义</span> ' : '<span class="ll-badge draft">' + (r.role_name ? '角色「' + esc(r.role_name) + '」' : '角色默认') + '</span> ') +
           '菜单 ' + (r.menus || []).length + '/' + MENU_OPTS.length +
           ' · 操作 ' + (r.acts || []).length + '/' + ACT_OPTS.length;
         html += '<tr>' +
           '<td><div class="ll-user-cell">' + avatarHtml(r.avatar, r.real_name || r.username, 'll-avatar-sm') + '<b>' + esc(r.username) + '</b>' + (r.is_me ? ' <span class="ll-badge void">当前</span>' : '') + '</div></td>' +
           '<td>' + esc(r.real_name) + '</td>' +
-          '<td class="center">' + (ROLE_TEXT[r.role] || esc(r.role)) + '</td>' +
+          '<td class="center">' + (r.role_name
+            ? '<b>' + esc(r.role_name) + '</b><div class="ll-muted" style="font-size:12px">' + (ROLE_TEXT[r.role] || esc(r.role)) + '</div>'
+            : (ROLE_TEXT[r.role] || esc(r.role))) + '</td>' +
           '<td class="ll-perm-cell">' + permText + '</td>' +
           '<td class="center">' + (r.status === 1 ? '<span class="ll-badge posted">启用</span>' : '<span class="ll-badge void">停用</span>') + '</td>' +
           '<td>' + (r.last_login ? esc(r.last_login) : '<span class="ll-muted">从未登录</span>') + '</td>' +
@@ -526,6 +565,12 @@ layui.use(['layer'], function () {
       });
       html += '</tbody></table>';
       $('#userTable').innerHTML = html;
+
+      var upager = $('#userPager');
+      if (upager) {
+        upager.innerHTML = pagerHtml(S.userPage, pages, total, '个账号', S.userLimit || 20);
+        bindPager(upager, pages, function (p) { loadUsers(p); });
+      }
 
       $('#userTable').querySelectorAll('[data-edit]').forEach(function (a) {
         a.addEventListener('click', function () {
@@ -571,12 +616,238 @@ layui.use(['layer'], function () {
     });
   }
 
+  // 角色定义列表（内置三角色 + 自定义角色）；接口拿不到时退回内置三角色
+  function fetchRoles(cb) {
+    if (S.roles && S.roles.length) { cb(S.roles); return; }
+    api('roles.list', {}, function (rows) {
+      S.roles = (rows || []).map(function (r) {
+        return {
+          id: r.id, name: r.name, kind: r.kind, base: r.base, status: r.status,
+          menus: r.perms, acts: r.acts, eff_menus: r.menus, eff_acts: r.acts_eff
+        };
+      });
+      cb(S.roles);
+    }, function () {
+      S.roles = [
+        { id: 1, name: '管理员', kind: 'builtin', base: 'admin', status: 1 },
+        { id: 2, name: '会计', kind: 'builtin', base: 'accountant', status: 1 },
+        { id: 3, name: '只读', kind: 'builtin', base: 'viewer', status: 1 }
+      ];
+      cb(S.roles);
+    });
+  }
+
+  function roleDefPerms(r) {
+    if (!r) return { menus: roleMenus('viewer'), acts: [] };
+    if (r.kind === 'custom') {
+      if (r.menus === null && r.acts === null) return { menus: roleMenus(r.base), acts: roleActs(r.base) };
+      return { menus: r.menus || [], acts: r.acts || [] };
+    }
+    return { menus: roleMenus(r.base), acts: roleActs(r.base) };
+  }
+
+  /* ---------------- 角色管理（v3.2.3） ---------------- */
+  var BASE_TEXT = { admin: '管理员', accountant: '会计', viewer: '只读' };
+
+  function loadRoles() {
+    if (!canMenu('roles')) return;
+    api('roles.list', {}, function (rows) {
+      S.roles = (rows || []).map(function (r) {
+        return {
+          id: r.id, name: r.name, kind: r.kind, base: r.base, status: r.status,
+          menus: r.perms, acts: r.acts, eff_menus: r.menus, eff_acts: r.acts_eff
+        };
+      });
+      var html = '<table class="ll-table"><thead><tr>' +
+        '<th style="width:170px">角色名称</th><th style="width:100px" class="center">类型</th>' +
+        '<th style="width:130px" class="center">基础角色</th>' +
+        '<th>权限范围</th><th style="width:70px" class="center">账号数</th>' +
+        '<th style="width:80px" class="center">状态</th><th style="width:170px" class="center">操作</th></tr></thead><tbody>';
+      if (!rows.length) {
+        html += '<tr><td colspan="7" class="center ll-muted" style="padding:30px">还没有角色</td></tr>';
+      }
+      (rows || []).forEach(function (r) {
+        var permText = '菜单 ' + (r.menus || []).length + '/' + MENU_OPTS.length +
+          ' · 操作 ' + (r.acts_eff || []).length + '/' + ACT_OPTS.length +
+          (r.perms === null && r.acts === null ? ' <span class="ll-badge draft">按基础角色默认</span>' : ' <span class="ll-badge posted">自定义</span>');
+        html += '<tr>' +
+          '<td><b>' + esc(r.name) + '</b>' + (r.remark ? '<div class="ll-muted" style="font-size:12px">' + esc(r.remark) + '</div>' : '') + '</td>' +
+          '<td class="center">' + (r.kind === 'builtin' ? '<span class="ll-badge posted">内置</span>' : '<span class="ll-badge draft">自定义</span>') + '</td>' +
+          '<td class="center">' + (BASE_TEXT[r.base] || esc(r.base)) + '</td>' +
+          '<td class="ll-perm-cell">' + permText + '</td>' +
+          '<td class="center">' + r.users + '</td>' +
+          '<td class="center">' + (r.status === 1 ? '<span class="ll-badge posted">启用</span>' : '<span class="ll-badge void">停用</span>') + '</td>' +
+          '<td class="center">' +
+            (r.kind === 'builtin'
+              ? '<span class="ll-muted">内置角色不可改名</span>'
+              : '<a class="ll-link" data-redit="' + r.id + '">编辑</a>　<a class="ll-link" data-rcopy="' + r.id + '">复制</a>　' +
+                (r.users > 0 ? '<span class="ll-muted" title="还有账号在用，不能删除">删除</span>' : '<a class="ll-link ll-danger" data-rdel="' + r.id + '">删除</a>')) +
+          '</td></tr>';
+      });
+      html += '</tbody></table>';
+      $('#roleTable').innerHTML = html;
+
+      $('#roleTable').querySelectorAll('[data-redit]').forEach(function (a) {
+        a.addEventListener('click', function () {
+          var id = Number(a.getAttribute('data-redit'));
+          openRoleDlg(rows.filter(function (x) { return x.id === id; })[0]);
+        });
+      });
+      $('#roleTable').querySelectorAll('[data-rcopy]').forEach(function (a) {
+        a.addEventListener('click', function () {
+          var id = Number(a.getAttribute('data-rcopy'));
+          var src = rows.filter(function (x) { return x.id === id; })[0];
+          var dup = {
+            id: 0,
+            name: src.name + '（副本）',
+            base: src.base,
+            kind: 'custom',
+            perms: src.menus || [],
+            acts: src.acts_eff || [],
+            remark: src.remark,
+            status: src.status,
+            users: 0
+          };
+          openRoleDlg(dup, true);
+        });
+      });
+      $('#roleTable').querySelectorAll('[data-rdel]').forEach(function (a) {
+        a.addEventListener('click', function () {
+          var id = Number(a.getAttribute('data-rdel'));
+          var src = rows.filter(function (x) { return x.id === id; })[0];
+          layer.confirm('确定删除角色「' + esc(src.name) + '」？删除后不可恢复。', { icon: 3, title: '删除角色' }, function (idx) {
+            api('roles.delete', { id: id }, function () {
+              layer.close(idx);
+              layer.msg('角色已删除', { icon: 1 });
+              loadRoles();
+            });
+          });
+        });
+      });
+    });
+  }
+
+  function openRoleDlg(row, isCopy) {
+    var isNew = !row || !row.id;
+    var base = row ? row.base : 'accountant';
+    var menus = row && row.perms !== null && row.perms !== undefined ? (row.perms || []) : roleMenus(base);
+    var acts = row && row.acts !== null && row.acts !== undefined ? (row.acts || []) : roleActs(base);
+    if (isCopy) { menus = row.perms || []; acts = row.acts || []; }
+
+    var menuHtml = MENU_OPTS.map(function (m) {
+      return '<label class="ll-check"><input type="checkbox" data-menu="' + m.k + '"' +
+        (menus.indexOf(m.k) !== -1 ? ' checked' : '') + '><i></i>' + esc(m.t) + '</label>';
+    }).join('');
+    var actHtml = ACT_OPTS.map(function (a) {
+      return '<label class="ll-check"><input type="checkbox" data-act="' + a.k + '"' +
+        (acts.indexOf(a.k) !== -1 ? ' checked' : '') + '><i></i>' + esc(a.t) + '</label>';
+    }).join('');
+
+    var html = '<div class="ll-dlg ll-role-dlg">' +
+      '<div class="ll-form-row"><label>角色名称</label><input id="rName" class="layui-input ll-w240" value="' + esc(row ? row.name : '') + '">' +
+        '<span class="ll-rule-hint">必填，最多 50 个字，不能与已有角色重名' +
+        (row && row.kind === 'builtin' ? '（内置角色名称不可改）' : '') + '</span></div>' +
+      '<div class="ll-form-row"><label>基础角色</label><select id="rBase" class="layui-input ll-w160">' +
+        ['admin', 'accountant', 'viewer'].map(function (b) {
+          return '<option value="' + b + '"' + (b === base ? ' selected' : '') + '>' + BASE_TEXT[b] + '</option>';
+        }).join('') + '</select>' +
+        '<span class="ll-rule-hint">决定管理员特权：只有基础角色为「管理员」才能进系统设置、管理账号</span></div>' +
+      '<div class="ll-form-row"><label>备注</label><input id="rRemark" class="layui-input ll-w320" value="' + esc(row ? (row.remark || '') : '') + '" placeholder="例如：出纳（只看凭证与日记账）"></div>' +
+      '<div class="ll-form-row"><label>状态</label>' +
+        '<label class="ll-check"><input type="checkbox" id="rStatus"' + (!row || row.status === 1 ? ' checked' : '') + '><i></i>启用</label>' +
+        '<span class="ll-rule-hint">停用后不能再分配给账号，已在用的账号下次登录也不再生效</span></div>' +
+      '<div class="ll-form-row"><label>权限</label><span class="ll-rule-hint">勾了菜单才能进该页，勾了操作才能执行对应动作；修改密码所有账号固定可用。</span></div>' +
+      '<div class="ll-perm-box">' +
+        '<div class="ll-perm-group"><div class="ll-perm-title">可访问菜单</div><div class="ll-checks" id="rMenus">' + menuHtml + '</div></div>' +
+        '<div class="ll-perm-group"><div class="ll-perm-title">可执行操作</div><div class="ll-checks" id="rActs">' + actHtml + '</div></div>' +
+        '<div class="ll-perm-tip" id="rPermTip"></div>' +
+      '</div></div>';
+
+    var idx = layer.open({
+      type: 1,
+      title: (isNew ? (isCopy ? '复制角色' : '新增角色') : '编辑角色 · ' + row.name),
+      area: ['760px', '86%'],
+      content: html,
+      btn: ['保存', '取消'],
+      success: function (layero) {
+        var builtin = row && row.kind === 'builtin';
+        if (builtin) { $('#rName').disabled = true; $('#rBase').disabled = true; }
+        var sync = function () {
+          var b = $('#rBase').value;
+          document.querySelectorAll('#rMenus input').forEach(function (c) {
+            var k = c.getAttribute('data-menu');
+            if (k === 'password') { c.checked = true; c.disabled = true; return; }
+            if (b !== 'admin' && (k === 'setting' || k === 'backup' || k === 'users' || k === 'roles')) { c.checked = false; c.disabled = true; return; }
+            c.disabled = builtin;
+          });
+          document.querySelectorAll('#rActs input').forEach(function (c) {
+            var k = c.getAttribute('data-act');
+            if (b !== 'admin' && (k === 'setting.save' || k === 'user.manage')) { c.checked = false; c.disabled = true; return; }
+            c.disabled = builtin;
+          });
+          var mc = document.querySelectorAll('#rMenus input:checked').length;
+          var ac = document.querySelectorAll('#rActs input:checked').length;
+          $('#rPermTip').textContent = builtin
+            ? '内置角色权限固定，如需不同的权限组合请用「复制」另建一个自定义角色。'
+            : '当前勾选：菜单 ' + mc + '/' + MENU_OPTS.length + '，操作 ' + ac + '/' + ACT_OPTS.length +
+              '（基础角色 ' + BASE_TEXT[b] + '）';
+        };
+        $('#rBase').addEventListener('change', sync);
+        document.querySelectorAll('#rMenus input, #rActs input').forEach(function (c) {
+          c.addEventListener('change', sync);
+        });
+        sync();
+      },
+      yes: function (index) {
+        var perms = [], actsArr = [];
+        document.querySelectorAll('#rMenus input:checked').forEach(function (c) { perms.push(c.getAttribute('data-menu')); });
+        document.querySelectorAll('#rActs input:checked').forEach(function (c) { actsArr.push(c.getAttribute('data-act')); });
+        var payload = {
+          id: isNew ? 0 : row.id,
+          name: $('#rName').value.trim(),
+          base: $('#rBase').value,
+          perms: perms,
+          acts: actsArr,
+          remark: $('#rRemark').value.trim(),
+          status: $('#rStatus').checked ? 1 : 0,
+          sort: (row && row.sort) || 100
+        };
+        if (!payload.name) { layer.msg('请填写角色名称', { icon: 2 }); return; }
+        api('roles.save', payload, function () {
+          layer.close(index);
+          layer.msg('角色已保存', { icon: 1 });
+          S.roles = null;
+          loadRoles();
+        });
+      }
+    });
+  }
+
   function openUserDlg(row) {
+    fetchRoles(function (roles) { renderUserDlg(row, roles); });
+  }
+
+  function renderUserDlg(row, roles) {
     var isNew = !row;
-    var role = isNew ? 'accountant' : row.role;
+    var curRoleId = isNew ? 2 : (row.role_id || 0);
+    var roleRow = roles.filter(function (r) { return r.id === curRoleId; })[0];
+    if (!roleRow) {
+      // 老数据没有 role_id：按其基础角色找内置角色
+      roleRow = roles.filter(function (r) { return r.kind === 'builtin' && r.base === (isNew ? 'accountant' : row.role); })[0] || roles[1] || roles[0];
+      curRoleId = roleRow.id;
+    }
+    var role = roleRow ? roleRow.base : (isNew ? 'accountant' : row.role);
     var custom = isNew ? false : !!row.custom;
-    var menus = isNew ? roleMenus(role) : (row.menus || []);
-    var acts = isNew ? roleActs(role) : (row.acts || []);
+    var pickRole = function () {
+      var sel = $('#uRole');
+      var rid = Number(sel ? sel.value : curRoleId);
+      var want = roles.filter(function (x) { return x.id === rid; })[0];
+      if (want) return want;
+      return roles.filter(function (x) { return x.id === curRoleId; })[0] || roles[0];
+    };
+    var defP = roleDefPerms(roleRow);
+    var menus = isNew ? defP.menus : (row.menus || []);
+    var acts = isNew ? defP.acts : (row.acts || []);
 
     var menuHtml = MENU_OPTS.map(function (m) {
       var on = menus.indexOf(m.k) !== -1;
@@ -596,10 +867,12 @@ layui.use(['layer'], function () {
         '<input type="file" id="uAvatarFile" accept="image/*" style="display:none">' +
         '<button type="button" class="layui-btn layui-btn-primary layui-btn-sm" id="uAvatarPick"><i class="layui-icon layui-icon-picture"></i> 选择图片</button>' +
         '<span class="ll-rule-hint">JPG / PNG / WebP，≤2MB，自动裁成 160×160 方形</span></div>' +
-      '<div class="ll-form-row"><label>角色</label><select id="uRole" class="layui-input ll-w140">' +
-        ['admin', 'accountant', 'viewer'].map(function (r) {
-          return '<option value="' + r + '"' + (r === role ? ' selected' : '') + '>' + ROLE_TEXT[r] + '</option>';
+      '<div class="ll-form-row"><label>角色</label><select id="uRole" class="layui-input ll-w180">' +
+        roles.map(function (r) {
+          var t = r.name + (r.status === 1 ? '' : '（已停用）') + ' · ' + (ROLE_TEXT[r.base] || r.base);
+          return '<option value="' + r.id + '"' + (r.id === curRoleId ? ' selected' : '') + (r.status === 1 ? '' : ' disabled') + '>' + esc(t) + '</option>';
         }).join('') + '</select>' +
+        '<a class="ll-link" id="uRoleMgr"><i class="layui-icon layui-icon-set"></i> 管理角色</a>' +
         '<label class="ll-check"><input type="checkbox" id="uStatus"' + (!row || row.status === 1 ? ' checked' : '') + '><i></i>启用</label></div>' +
       '<div class="ll-form-row"><label>' + (isNew ? '初始密码' : '重置密码') + '</label>' +
         '<input id="uPwd" type="password" class="layui-input ll-w240" placeholder="' + (isNew ? '至少 8 位，含大小写/数字/符号三类' : '留空则不修改') + '">' +
@@ -622,10 +895,12 @@ layui.use(['layer'], function () {
       success: function (layero) {
         var sync = function () {
           var customNow = $('#uCustom').checked;
-          var r = $('#uRole').value;
+          var rr = pickRole();
+          var r = rr ? rr.base : 'accountant';
           var isAdmin = r === 'admin';
           if (!customNow) {
-            var mm = roleMenus(r), aa = roleActs(r);
+            var dp = roleDefPerms(rr);
+            var mm = dp.menus, aa = dp.acts;
             document.querySelectorAll('#uMenus input').forEach(function (c) {
               c.checked = mm.indexOf(c.getAttribute('data-menu')) !== -1;
             });
@@ -647,8 +922,12 @@ layui.use(['layer'], function () {
           });
           $('#uPermTip').textContent = customNow
             ? '按下面勾选生效：勾了菜单才能进该页，勾了操作才能执行对应动作。修改密码所有账号固定可用；系统设置只允许管理员。'
-            : '当前按「' + ROLE_TEXT[r] + '」角色默认权限生效。修改密码所有账号固定可用；系统设置只允许管理员。';
+            : '当前按角色「' + (rr ? rr.name : '') + '」的权限生效，要改这套权限请到「角色管理」里编辑。修改密码所有账号固定可用；系统设置只允许管理员。';
         };
+        $('#uRoleMgr').addEventListener('click', function () {
+          layer.close(idx);
+          openTab('roles');
+        });
         $('#uCustom').addEventListener('change', sync);
         $('#uRole').addEventListener('change', sync);
         sync();
@@ -668,11 +947,13 @@ layui.use(['layer'], function () {
           actsArr = [];
           document.querySelectorAll('#uActs input:checked').forEach(function (c) { actsArr.push(c.getAttribute('data-act')); });
         }
+        var picked = pickRole();
         var payload = {
           id: isNew ? 0 : row.id,
           username: $('#uName').value.trim(),
           real_name: $('#uReal').value.trim(),
-          role: $('#uRole').value,
+          role_id: picked ? picked.id : 0,
+          role: picked ? picked.base : 'accountant',
           status: $('#uStatus').checked ? 1 : 0,
           password: $('#uPwd').value,
           perms: perms,
@@ -689,12 +970,12 @@ layui.use(['layer'], function () {
               } else {
                 layer.msg('账号资料已保存，但头像未更新：' + (err || '未知原因'), { icon: 2, time: 6000 });
               }
-              loadUsers();
+              loadUsers(1);
             });
           } else {
             layer.close(index);
             layer.msg('已保存', { icon: 1 });
-            loadUsers();
+            loadUsers(1);
           }
         });
       }
@@ -973,9 +1254,16 @@ layui.use(['layer'], function () {
     });
   }
 
+  // 备份列表排序状态：默认备份时间倒序（最新在最上）
+  S.backupSort = { key: 'time', order: 'desc' };
+
   function loadBackups(page) {
     if (page) S.backupPage = page;
-    api('backup.list', { page: S.backupPage || 1, limit: S.backupLimit || 20 }, function (rows, res) {
+    api('backup.list', {
+      page: S.backupPage || 1,
+      limit: S.backupLimit || 20,
+      order: S.backupSort.order
+    }, function (rows, res) {
       S.backupPage = res.page || 1;
       var pages = res.pages || 1;
       var schedule = res.schedule || {};
@@ -986,7 +1274,7 @@ layui.use(['layer'], function () {
         : '尚未执行自动备份';
 
       var html = '<table class="ll-table"><thead><tr>' +
-        '<th style="width:150px" class="center">备份时间</th>' +
+        sortHead(S.backupSort, 'time', '备份时间', '150px', null, true) +
         '<th style="width:82px" class="center">类型</th>' +
         '<th>文件名</th><th style="width:90px" class="num">大小</th>' +
         '<th style="width:80px" class="center">状态</th>' +
@@ -1018,6 +1306,7 @@ layui.use(['layer'], function () {
       }
       html += '</tbody></table>';
       $('#backupTable').innerHTML = html;
+      bindSortHeads($('#backupTable'), S.backupSort, function () { loadBackups(1); });
       $('#backupPager').innerHTML = pagerHtml(S.backupPage, pages, res.total || 0, '个备份', S.backupLimit);
       bindPager($('#backupPager'), pages, function (p) { loadBackups(p); });
 
@@ -1092,6 +1381,7 @@ layui.use(['layer'], function () {
   });
 
   $('#btnAddUser').addEventListener('click', function () { openUserDlg(null); });
+  $('#btnAddRole').addEventListener('click', function () { openRoleDlg(null); });
   $('#btnAddPeriod').addEventListener('click', function () { openPeriodDlg(); });
 
   /* ---------------- 启动 ---------------- */
@@ -1113,6 +1403,7 @@ layui.use(['layer'], function () {
       S.periodLimit = Math.max(5, Math.min(100, parseInt(S.pageSizes.period, 10) || 20));
       S.logLimit = Math.max(5, Math.min(100, parseInt(S.pageSizes.log, 10) || 20));
       S.backupLimit = Math.max(5, Math.min(100, parseInt(S.pageSizes.backup, 10) || 20));
+      S.userLimit = Math.max(5, Math.min(100, parseInt(S.pageSizes.user, 10) || 20));
       S.periods = d.periods || [];
       S.period = d.current_period || (S.periods[0] ? S.periods[0].period : '');
 
@@ -1167,7 +1458,7 @@ layui.use(['layer'], function () {
       area: ['420px', '260px'],
       shadeClose: true,
       content: '<div style="padding:20px 22px;line-height:1.9;font-size:13px;color:#5a616b">' +
-        '<div style="font-size:18px;font-weight:700;color:#24272e;margin-bottom:6px">LayLedger 莱账 <span style="font-size:12px;font-weight:400;color:#8a9099">v3.1.5</span></div>' +
+        '<div style="font-size:18px;font-weight:700;color:#24272e;margin-bottom:6px">LayLedger 莱账 <span style="font-size:12px;font-weight:400;color:#8a9099">v3.2.4</span></div>' +
         '<div>纯 PHP + MySQL + layui 的复式记账系统，零框架、零 Composer 依赖。</div>' +
         '<div>记账凭证 · 科目余额表 · 明细账 · 资产负债表 · 利润表 · 月结</div>' +
         '<div style="margin-top:10px;color:#8a9099">Copyright © 2026 · All rights reserved.</div>' +
@@ -1783,6 +2074,7 @@ layui.use(['layer'], function () {
         { k: 'password', t: '修改密码', icon: 'layui-icon-password' },
         { k: 'setting', t: '系统设置', icon: 'layui-icon-set-sm' },
         { k: 'users', t: '账号权限', icon: 'layui-icon-group' },
+        { k: 'roles', t: '角色管理', icon: 'layui-icon-user' },
         { k: 'logs', t: '操作日志', icon: 'layui-icon-log' },
         { k: 'backup', t: '数据库备份', icon: 'layui-icon-download-circle' }
       ]
@@ -1914,6 +2206,7 @@ layui.use(['layer'], function () {
     },
     setting: loadSetting,
     users: loadUsers,
+    roles: loadRoles,
     logs: loadLogs,
     backup: loadBackups
   };
@@ -2074,6 +2367,18 @@ layui.use(['layer'], function () {
 
   function accountOptions(selected) {
     var html = '<option value="">请选择科目</option>';
+
+    // 已被引用、但现在已经不能用的科目（如后来加了明细，上级变汇总；或被停用）：保留原值并标注，提醒用户改选
+    var selAcc = null;
+    if (selected) {
+      var sid = Number(selected);
+      selAcc = (S.accounts || []).filter(function (a) { return Number(a.id) === sid; })[0] || null;
+      if (selAcc && !(Number(selAcc.status) === 1 && Number(selAcc.is_leaf) === 1)) {
+        var reason = Number(selAcc.status) !== 1 ? '已停用' : '已是汇总科目';
+        html += '<option value="' + selAcc.id + '" selected>' + esc(selAcc.code + ' ' + selAcc.name + '（' + reason + '，请改选明细）') + '</option>';
+      }
+    }
+
     ['asset', 'liability', 'equity', 'income', 'expense'].forEach(function (t) {
       var list = S.accounts.filter(function (a) { return a.type === t && a.status === 1 && a.is_leaf === 1; });
       if (!list.length) return;
@@ -2123,7 +2428,7 @@ layui.use(['layer'], function () {
       var st = d.voucher_stat || {};
       var b = S.branding || {};
       $('#homeMeta').innerHTML =
-        esc((b.title_prefix || 'LayLedger 莱账') + ' v3.1.5') + ' · ' + esc(b.company_name || '') +
+        esc((b.title_prefix || 'LayLedger 莱账') + ' v3.2.4') + ' · ' + esc(b.company_name || '') +
         '<br>当前会计期间 ' + esc(d.period) + ' · 本月已记账 ' + (st.posted || 0) + ' 张' +
         ' · 草稿 ' + (st.draft || 0) + ' 张 · 资产总额 ' + money(d.asset_total);
     });
@@ -2177,8 +2482,10 @@ layui.use(['layer'], function () {
         }
         if (apCard && apList) {
           apCard.style.display = 'block';
+          var dashApOn = approvalOn();
           var todoRows = todos.map(function (t) {
-            return '<tr><td class="center">' + esc(t.period) + '</td>' +
+            return '<tr>' + (dashApOn ? '<td class="center"><input type="checkbox" class="ll-row-check" value="' + t.id + '" title="勾选后可批量通过"></td>' : '') +
+              '<td class="center">' + esc(t.period) + '</td>' +
               '<td class="center">' + (t.voucher_no === '' ? '—' : esc(t.voucher_no)) + '</td>' +
               '<td class="center">' + esc(t.voucher_date) + '</td>' +
               '<td>' + esc(t.summary) + '</td>' +
@@ -2188,15 +2495,49 @@ layui.use(['layer'], function () {
               '<td class="center"><a class="ll-link" data-todo="' + t.id + '">处理</a></td></tr>';
           }).join('');
           apList.innerHTML = '<table class="ll-table"><thead><tr>' +
+            (dashApOn ? '<th class="center" style="width:36px"><input type="checkbox" id="dashAllCheck" title="全选"></th>' : '') +
             '<th class="center" style="width:82px">期间</th><th class="center" style="width:80px">凭证号</th>' +
             '<th class="center" style="width:100px">日期</th><th>摘要</th><th class="num" style="width:110px">金额</th>' +
             '<th class="center" style="width:90px">录入人</th><th class="center" style="width:110px">当前节点</th>' +
             '<th class="center" style="width:70px">操作</th></tr></thead><tbody>' +
-            (todoRows || '<tr><td colspan="8" class="ll-empty">待办明细加载中，点「查看全部」进入列表处理</td></tr>') +
+            (todoRows || '<tr><td colspan="' + (dashApOn ? 9 : 8) + '" class="ll-empty">待办明细加载中，点「查看全部」进入列表处理</td></tr>') +
             '</tbody></table>';
           apList.querySelectorAll('[data-todo]').forEach(function (el) {
             el.addEventListener('click', function () { openVoucher(Number(el.getAttribute('data-todo'))); });
           });
+          var dashBatch = $('#dashBatchBtn');
+          var dashAll = $('#dashAllCheck');
+          function dashCount() {
+            var n = checkedIds('#dashApprovalList').length;
+            if (dashBatch) {
+              dashBatch.style.display = dashApOn ? '' : 'none';
+              dashBatch.textContent = n ? ('批量通过（' + n + '）') : '批量通过';
+            }
+          }
+          if (dashBatch && !dashBatch.dataset.bound) {
+            dashBatch.dataset.bound = '1';
+            dashBatch.addEventListener('click', function () {
+              var ids = checkedIds('#dashApprovalList');
+              var jump = function () {
+                openTab('vouchers');
+                $('#qPeriod').value = 'all';
+                $('#qApproval').value = 'mine';
+                S.vPage = 1;
+                loadVoucherList();
+              };
+              batchApprove(ids, jump);
+            });
+          }
+          if (dashAll) {
+            dashAll.addEventListener('change', function () {
+              document.querySelectorAll('#dashApprovalList .ll-row-check').forEach(function (el) { el.checked = dashAll.checked; });
+              dashCount();
+            });
+          }
+          document.querySelectorAll('#dashApprovalList .ll-row-check').forEach(function (el) {
+            el.addEventListener('change', dashCount);
+          });
+          dashCount();
         }
       } else {
         if (apBox) { apBox.style.display = 'none'; apBox.innerHTML = ''; }
@@ -2248,6 +2589,34 @@ layui.use(['layer'], function () {
     return t.slice(0, 7) === period ? t : period + '-01';
   }
 
+  /* v3.2.2：删除「没选科目、没填金额、也没写摘要」的空行（至少保留 2 行），
+     避免复制/新建时默认 4 行模板里的空行被误认为"多带出来的分录" */
+  function rowIsBlank(tr) {
+    var sel = tr.querySelector('[data-f="account_id"]');
+    var sum = tr.querySelector('[data-f="summary"]');
+    var d = tr.querySelector('[data-f="debit"]');
+    var c = tr.querySelector('[data-f="credit"]');
+    return !sel.value && !sum.value.trim() && n(d.value) === 0 && n(c.value) === 0;
+  }
+
+  function dropBlankRows(silent) {
+    var rows = Array.prototype.slice.call(document.querySelectorAll('#entryBody tr'));
+    var removed = 0;
+    rows.forEach(function (tr) {
+      if (document.querySelectorAll('#entryBody tr').length <= 2) return;
+      if (!rowIsBlank(tr)) return;
+      tr.parentNode.removeChild(tr);
+      removed++;
+    });
+    while (document.querySelectorAll('#entryBody tr').length < 2) addEntryRow({});
+    recalc();
+    warnStaleAccounts(false);
+    if (!silent) {
+      layer.msg(removed ? ('已删除 ' + removed + ' 行空行') : '没有空行需要清理', { icon: removed ? 1 : 0, time: 2600 });
+    }
+    return removed;
+  }
+
   function addEntryRow(data) {
     data = data || {};
     var tr = document.createElement('tr');
@@ -2266,6 +2635,114 @@ layui.use(['layer'], function () {
       var sel = tr.querySelector('[data-f="account_id"]');
       var cur = sel.value;
       sel.innerHTML = accountOptions(cur);
+    });
+    warnStaleAccounts(false);
+  }
+
+  /* 已录入的凭证里，如果科目后来被改成汇总科目（新加了明细）或被停用，这里把行标红并提示改选 */
+  function staleAccountRows() {
+    var bad = [];
+    document.querySelectorAll('#entryBody tr').forEach(function (tr, i) {
+      var sel = tr.querySelector('[data-f="account_id"]');
+      if (!sel || !sel.value) return;
+      var a = (S.accMap || {})[Number(sel.value)];
+      if (!a) return;
+      if (Number(a.status) !== 1) {
+        bad.push({ no: i + 1, sel: sel, txt: a.code + ' ' + a.name + '（已停用）' });
+      } else if (Number(a.is_leaf) !== 1) {
+        bad.push({ no: i + 1, sel: sel, txt: a.code + ' ' + a.name + '（已是汇总科目）' });
+      }
+    });
+    return bad;
+  }
+
+  function warnStaleAccounts(showTip) {
+    var bad = staleAccountRows();
+    document.querySelectorAll('#entryBody [data-f="account_id"]').forEach(function (sel) {
+      sel.style.borderColor = '';
+      sel.style.borderWidth = '';
+    });
+    var bar = $('#staleBar');
+    var text = $('#staleText');
+    if (!bad.length) {
+      if (bar) {
+        bar.style.display = 'none';
+        if (text) text.textContent = '';
+      }
+      return;
+    }
+    bad.forEach(function (b) {
+      b.sel.style.borderColor = '#ff5722';
+      b.sel.style.borderWidth = '1px';
+    });
+    if (bar && text) {
+      bar.style.display = '';
+      text.textContent = '第 ' + bad.map(function (b) { return b.no; }).join('、') + ' 行的科目（'
+        + bad.map(function (b) { return b.txt.replace(/（.*?）/, ''); }).join('、')
+        + '）不能用于记账，请改选明细科目后保存';
+      bar.dataset.count = bad.length;
+    }
+    if (showTip === false) return;
+    var msg = bad.map(function (b) { return '第 ' + b.no + ' 行 ' + b.txt; }).join('；');
+    layer.msg('科目需要改选：' + msg + '。可点分录区上方的「批量改选明细」一次改好', { icon: 0, time: 6000 });
+  }
+
+  /* 批量把“已是汇总/已停用”的科目改选为明细科目 */
+  function openStaleFixer() {
+    var bad = staleAccountRows();
+    if (!bad.length) {
+      layer.msg('当前没有需要改选的科目', { icon: 1, time: 2000 });
+      return;
+    }
+    var rows = [];
+    var html = '<div class="ll-stalefix">';
+    bad.forEach(function (b, idx) {
+      var a = (S.accMap || {})[Number(b.sel.value)] || { id: 0, code: '', name: '' };
+      var kids = (S.accounts || []).filter(function (k) {
+        return Number(k.parent_id) === Number(a.id) && Number(k.status) === 1 && Number(k.is_leaf) === 1;
+      });
+      html += '<div class="ll-stalefix-row">';
+      html += '<div class="ll-stalefix-head">第 ' + b.no + ' 行 · 原科目 ' + esc(a.code + ' ' + a.name) + '</div>';
+      if (kids.length) {
+        html += '<select class="layui-input" data-idx="' + idx + '">';
+        kids.forEach(function (k) {
+          html += '<option value="' + k.id + '">' + esc(k.code + ' ' + k.name) + '</option>';
+        });
+        html += '</select>';
+      } else {
+        html += '<div class="ll-stalefix-empty">该科目下没有启用中的明细科目，请先到「基础档案 → 会计科目」新增明细</div>';
+      }
+      html += '</div>';
+      rows.push({ no: b.no, sel: b.sel, hasKids: kids.length > 0 });
+    });
+    html += '<div class="ll-stalefix-tip">改选后记得点「保存并记账」，科目变红会自动清除。</div></div>';
+
+    layer.open({
+      type: 1,
+      title: '批量改选明细科目',
+      area: ['560px', 'auto'],
+      shadeClose: false,
+      content: html,
+      btn: ['确定改选', '取消'],
+      yes: function (idx) {
+        var fixed = 0;
+        document.querySelectorAll('.ll-stalefix select[data-idx]').forEach(function (s) {
+          var r = rows[Number(s.getAttribute('data-idx'))];
+          if (!r || !s.value) return;
+          r.sel.value = s.value;
+          r.sel.style.borderColor = '';
+          r.sel.style.borderWidth = '';
+          fixed++;
+        });
+        layer.close(idx);
+        recalc();
+        warnStaleAccounts(false);
+        if (fixed) {
+          layer.msg('已改选 ' + fixed + ' 行，请核对摘要和金额后保存并记账', { icon: 1, time: 3500 });
+        } else {
+          layer.msg('没有可改选的科目，请到会计科目里先新增明细', { icon: 0, time: 4000 });
+        }
+      }
     });
   }
 
@@ -2386,6 +2863,91 @@ layui.use(['layer'], function () {
     next();
   }
 
+  // ---------------- 批量审批 ----------------
+  function checkedIds(scope) {
+    var ids = [];
+    document.querySelectorAll(scope + ' .ll-row-check').forEach(function (el) {
+      if (el.checked) ids.push(Number(el.value));
+    });
+    return ids;
+  }
+
+  function applyBatchResult(res, done) {
+    var failed = (res && res.failed) || [];
+    if (!failed.length) {
+      layer.msg('批量审批完成：' + ((res && res.approved) || 0) + ' 张已通过', { icon: 1, time: 3500 });
+      if (done) done();
+      return;
+    }
+    var html = '<div class="ll-batch-result"><div class="ll-batch-ok">已通过 ' + ((res && res.approved) || 0) + ' 张</div>' +
+      '<div class="ll-batch-fail">未处理 ' + failed.length + ' 张，原因如下：</div><ul>';
+    failed.forEach(function (f) {
+      html += '<li><b>' + esc(f.no) + '</b>：' + esc(f.msg) + '</li>';
+    });
+    html += '</ul><div class="ll-hint">可取消勾选这些凭证后重新批量通过，或逐张打开处理。</div></div>';
+    layer.open({ type: 1, title: '批量审批结果', area: ['620px', 'auto'], content: html, btn: ['知道了'] });
+    if (done) done();
+  }
+
+  function batchApprove(ids, done) {
+    if (!ids || !ids.length) {
+      layer.msg('请先勾选要审批的凭证', { icon: 0 });
+      return;
+    }
+    layer.confirm('确认通过勾选的 ' + ids.length + ' 张凭证的当前审批节点？单位审批模式下金额达阈值的凭证会转领导终审。',
+      { icon: 3, title: '批量审批' }, function (idx) {
+        layer.close(idx);
+        var btn = $('#qBatchApprove');
+        if (btn) { btn.disabled = true; btn.textContent = '审批中…'; }
+        api('voucher.approve_batch', { ids: ids }, function (res) {
+          applyBatchResult(res, done);
+        }, function () {
+          if (btn) { btn.disabled = false; btn.textContent = '批量审批'; }
+          if (done) done();
+        });
+      });
+  }
+
+  function bindBatchChecks() {
+    var all = $('#vAllCheck');
+    var btn = $('#qBatchApprove');
+    function sync() {
+      var n = checkedIds('#voucherList').length;
+      // 没有任何可勾选行（审批关闭或本页都不可批）时按钮直接不出现
+      var hasCheck = document.querySelectorAll('#voucherList .ll-row-check').length > 0;
+      if (btn) {
+        btn.style.display = (approvalOn() && hasCheck) ? '' : 'none';
+        btn.disabled = !n;
+        btn.textContent = n ? ('批量审批（' + n + '）') : '批量审批';
+      }
+    }
+    if (all) {
+      all.addEventListener('change', function () {
+        document.querySelectorAll('#voucherList .ll-row-check').forEach(function (el) { el.checked = all.checked; });
+        sync();
+      });
+    }
+    document.querySelectorAll('#voucherList .ll-row-check').forEach(function (el) {
+      el.addEventListener('change', sync);
+    });
+    if (btn && !btn.dataset.bound) {
+      btn.dataset.bound = '1';
+      btn.addEventListener('click', function () {
+        batchApprove(checkedIds('#voucherList'), function () {
+          loadVoucherList();
+          refreshNotice();
+          if (S.tab === 'dashboard') loadDashboard();
+        });
+      });
+    }
+    sync();
+  }
+
+  /** 审批是否启用（系统设置里的审批方式不是「不需要审批」） */
+  function approvalOn() {
+    return !!(S.approval && S.approval.enabled);
+  }
+
   function renderApprovalBox() {
     var box = $('#approvalBox');
     if (!box) return;
@@ -2431,6 +2993,11 @@ layui.use(['layer'], function () {
     $('#approvalSteps').innerHTML = html;
 
     var acts = '';
+    if (!approvalOn()) {
+      // 审批已关闭：历史记录只作只读展示，不出任何审批按钮
+      $('#approvalActions').innerHTML = '';
+      return;
+    }
     if (S.v.canApprove) {
       var label = (S.v.approvalStep && S.v.approvalStep.step_type === 'leader') ? '终审通过' : '财务审核通过';
       acts += '<button type="button" class="layui-btn layui-btn-xs ll-btn-main" data-ap-act="approve">' + label + '</button>';
@@ -2467,10 +3034,15 @@ layui.use(['layer'], function () {
     if (!id) return;
     if (act === 'approve') {
       var label = step.step_type === 'leader' ? '单位领导终审' : '财务审核';
-      layer.confirm('确认「' + label + '」通过？' + (step.step_type === 'leader' ? '终审通过后凭证锁定，录入人不能再修改。' : '通过后将转单位领导终审。'), { icon: 3, title: label + '通过' }, function (idx) {
+      var nextTip = step.step_type === 'leader'
+        ? '终审通过后凭证锁定，录入人不能再修改。'
+        : ((S.approval && S.approval.family) ? '家庭审批只有这一级，通过后凭证即锁定。' : '通过后将转单位领导终审。');
+      layer.confirm('确认「' + label + '」通过？' + nextTip, { icon: 3, title: label + '通过' }, function (idx) {
         layer.close(idx);
         api('voucher.approve', { id: id, step_id: step.id || 0 }, function (res) {
-          layer.msg(res && res.approved ? '终审通过，凭证已锁定' : '财务审核通过，已转单位领导终审', { icon: 1, time: 3000 });
+          layer.msg(res && res.approved
+            ? ((S.approval && S.approval.family) ? '审批通过，凭证已锁定（家庭一级审批）' : '审批通过（含终审），凭证已锁定')
+            : '财务审核通过，已转单位领导终审', { icon: 1, time: 3000 });
           refreshAfterApproval(id);
         });
       });
@@ -2524,10 +3096,16 @@ layui.use(['layer'], function () {
     if (ab) {
       if (status === 'posted') {
         var ap = S.v.approval || 'none';
-        ab.style.display = '';
-        ab.textContent = APPROVAL_TEXT[ap] || APPROVAL_TEXT.none;
-        ab.className = 'll-badge approval ' + ap;
-        ab.title = S.v.approvalRoute ? ('审批路线：' + S.v.approvalRoute) : (S.v.approver ? ('审批人：' + S.v.approver) : '');
+        // 没有审批记录且当前不允许提交（例如已关闭审批）时，不显示「未提交」徽标
+        if ((ap === 'none' || ap === '') && !S.v.canSubmit) {
+          ab.style.display = 'none';
+          ab.textContent = '';
+        } else {
+          ab.style.display = '';
+          ab.textContent = APPROVAL_TEXT[ap] || APPROVAL_TEXT.none;
+          ab.className = 'll-badge approval ' + ap;
+          ab.title = S.v.approvalRoute ? ('审批路线：' + S.v.approvalRoute) : (S.v.approver ? ('审批人：' + S.v.approver) : '');
+        }
       } else {
         ab.style.display = 'none';
       }
@@ -2544,6 +3122,8 @@ layui.use(['layer'], function () {
       el.style.display = editable ? '' : 'none';
     });
     $('#btnAddRow').style.display = editable ? '' : 'none';
+    var dbb = $('#btnDropBlank');
+    if (dbb) dbb.style.display = editable ? '' : 'none';
     $('#btnSaveDraft').style.display = editable ? '' : 'none';
     $('#btnSavePost').style.display = editable ? '' : 'none';
     $('#btnCopyVoucher').style.display = (S.v.id > 0 && canAct('voucher.edit')) ? '' : 'none';
@@ -2596,48 +3176,162 @@ layui.use(['layer'], function () {
       });
       return;
     }
-    openTab('voucher');
+    // v3.2.2：先取回原凭证，再让用户确认要带入哪几行（默认全选），最后才切页填充，
+    // 避免「先切页生成 4 行空模板」的残留，也避免把原凭证里不需要的行照抄进来
     api('voucher.get', { id: id }, function (v) {
-      S.v.id = 0;
-      S.v.maker = '';
-      S.v.status = 'draft';
-      S.v.approval = 'none';
-      S.v.approver = '';
-      S.v.approvalRoute = '';
-      S.v.approvalSteps = [];
-      S.v.approvalStep = null;
-      S.v.canApprove = false;
-      S.v.canWithdraw = false;
-      S.v.canSubmit = false;
-      S.v.canUnapprove = false;
-      S.v.mine = false;
-      S.v.canEdit = !S.readonly && canAct('voucher.edit');
-      var period = S.period || v.period;
-      var samePeriod = String(period) === String(v.period);
-      $('#entryBody').innerHTML = '';
-      (v.lines || []).forEach(function (ln) {
-        addEntryRow({
-          summary: ln.summary,
-          account_id: ln.account_id,
-          debit: n(ln.debit) ? ln.debit : '',
-          credit: n(ln.credit) ? ln.credit : ''
-        });
+      var all = (v.lines || []);
+      var usable = all.filter(function (ln) {
+        return Number(ln.account_id) > 0 && (n(ln.debit) > 0 || n(ln.credit) > 0);
       });
-      if (!v.lines || !v.lines.length) addEntryRow({});
-      $('#vPeriod').value = period;
-      $('#vDate').value = samePeriod && v.voucher_date ? v.voucher_date : defaultDate(period);
-      $('#vAttach').value = v.attachment || 0;
-      $('#vRemark').value = v.remark || '';
-      var ownerHint = $('#vOwnerHint');
-      if (ownerHint) {
-        ownerHint.textContent = '已从凭证 ' + (v.voucher_no || ('#' + id)) + ' 复制，保存后生成新凭证；原凭证不变，日期和期间可再调整';
-        ownerHint.className = 'll-owner-hint';
+      // 只有两行（一借一贷）的凭证没什么可挑的，直接带入；三行及以上先让用户勾选
+      if (usable.length <= 2) {
+        applyCopy(v, usable, all.length);
+        return;
       }
-      loadAttach(0);
-      setVoucherMode('draft', null);
-      recalc();
-      layer.msg('已复制凭证内容，请核对后保存', { icon: 1, time: 2600 });
+      chooseCopyLines(v, usable, all.length);
     });
+  }
+
+  /* 复制确认：列出原凭证每一行，勾选要带入的行（默认全选），实时显示借贷合计 */
+  function chooseCopyLines(v, lines, totalLines) {
+    var rows = lines.map(function (ln, i) {
+      return '<tr>' +
+        '<td class="center"><input type="checkbox" class="ll-copy-check" checked data-i="' + i + '"></td>' +
+        '<td class="center">' + (i + 1) + '</td>' +
+        '<td>' + esc(ln.summary || '') + '</td>' +
+        '<td>' + esc(ln.account || '') + '</td>' +
+        '<td class="num">' + (n(ln.debit) ? money(n(ln.debit)) : '') + '</td>' +
+        '<td class="num">' + (n(ln.credit) ? money(n(ln.credit)) : '') + '</td>' +
+        '</tr>';
+    }).join('');
+
+    var html = '<div class="ll-copy-pick">' +
+      '<div class="ll-copy-pick-tip">原凭证共 ' + totalLines + ' 行。勾选需要带入新凭证的分录，不需要的行取消勾选即可——' +
+      '系统不会自己替你判断哪几行多余。</div>' +
+      '<div class="ll-copy-pick-tools">' +
+      '<a class="ll-link" data-all="1">全选</a><a class="ll-link" data-all="0">全不选</a>' +
+      '<span class="ll-copy-sum" id="copyPickSum"></span></div>' +
+      '<table class="ll-table ll-copy-table"><thead><tr>' +
+      '<th style="width:44px" class="center"><input type="checkbox" id="copyPickAll" checked></th>' +
+      '<th style="width:44px" class="center">行</th><th>摘要</th><th style="width:180px">会计科目</th>' +
+      '<th style="width:110px" class="num">借方金额</th><th style="width:110px" class="num">贷方金额</th>' +
+      '</tr></thead><tbody>' + rows + '</tbody></table></div>';
+
+    function refreshSum() {
+      var d = 0, c = 0, cnt = 0;
+      document.querySelectorAll('.ll-copy-check').forEach(function (cb) {
+        if (!cb.checked) return;
+        cnt++;
+        var ln = lines[Number(cb.getAttribute('data-i'))];
+        d += n(ln.debit);
+        c += n(ln.credit);
+      });
+      var diff = Math.round((d - c) * 100) / 100;
+      var sumEl = $('#copyPickSum');
+      if (sumEl) {
+        sumEl.innerHTML = '已选 <b>' + cnt + '</b> 行，借方 <b>' + money(d) + '</b>，贷方 <b>' + money(c) + '</b>' +
+          (cnt === 0 ? '' : (Math.abs(diff) < 0.005 ? '（<span class="ok">借贷平衡</span>）' : '（<span class="bad">差额 ' + money(diff) + '</span>，带入后可手工补行）'));
+      }
+      var allCb = $('#copyPickAll');
+      if (allCb) {
+        var total = document.querySelectorAll('.ll-copy-check').length;
+        var checked = document.querySelectorAll('.ll-copy-check:checked').length;
+        allCb.checked = total > 0 && checked === total;
+        allCb.indeterminate = checked > 0 && checked < total;
+      }
+    }
+
+    layer.open({
+      type: 1,
+      title: '复制凭证 · 选择要带入的分录',
+      area: ['720px', 'auto'],
+      shadeClose: false,
+      content: html,
+      btn: ['带入选中行', '取消'],
+      success: function () {
+        document.querySelectorAll('.ll-copy-check').forEach(function (cb) {
+          cb.addEventListener('change', refreshSum);
+        });
+        var allCb = $('#copyPickAll');
+        if (allCb) {
+          allCb.addEventListener('change', function () {
+            document.querySelectorAll('.ll-copy-check').forEach(function (cb) { cb.checked = allCb.checked; });
+            refreshSum();
+          });
+        }
+        document.querySelectorAll('.ll-copy-pick-tools [data-all]').forEach(function (a) {
+          a.addEventListener('click', function () {
+            var on = a.getAttribute('data-all') === '1';
+            document.querySelectorAll('.ll-copy-check').forEach(function (cb) { cb.checked = on; });
+            refreshSum();
+          });
+        });
+        refreshSum();
+      },
+      yes: function (idx) {
+        var picked = [];
+        document.querySelectorAll('.ll-copy-check').forEach(function (cb) {
+          if (cb.checked) picked.push(lines[Number(cb.getAttribute('data-i'))]);
+        });
+        if (!picked.length) {
+          layer.msg('至少勾选一行再带入', { icon: 2, time: 2500 });
+          return;
+        }
+        layer.close(idx);
+        applyCopy(v, picked, totalLines);
+      }
+    });
+  }
+
+  /* 把选中的分录行填进新的草稿凭证 */
+  function applyCopy(v, srcLines, totalLines) {
+    var skipped = Math.max(0, totalLines - srcLines.length);
+
+    S.v.id = 0;
+    S.v.maker = '';
+    S.v.status = 'draft';
+    S.v.approval = 'none';
+    S.v.approver = '';
+    S.v.approvalRoute = '';
+    S.v.approvalSteps = [];
+    S.v.approvalStep = null;
+    S.v.canApprove = false;
+    S.v.canWithdraw = false;
+    S.v.canSubmit = false;
+    S.v.canUnapprove = false;
+    S.v.mine = false;
+    S.v.canEdit = !S.readonly && canAct('voucher.edit');
+    var period = S.period || v.period;
+    var samePeriod = String(period) === String(v.period);
+
+    openTab('voucher');
+    $('#entryBody').innerHTML = '';
+    srcLines.forEach(function (ln) {
+      addEntryRow({
+        summary: ln.summary,
+        account_id: Number(ln.account_id),
+        debit: n(ln.debit) ? ln.debit : '',
+        credit: n(ln.credit) ? ln.credit : ''
+      });
+    });
+    while (document.querySelectorAll('#entryBody tr').length < 2) addEntryRow({});
+
+    $('#vPeriod').value = period;
+    $('#vDate').value = samePeriod && v.voucher_date ? v.voucher_date : defaultDate(period);
+    $('#vAttach').value = v.attachment || 0;
+    $('#vRemark').value = v.remark || '';
+    var ownerHint = $('#vOwnerHint');
+    if (ownerHint) {
+      ownerHint.textContent = '已从凭证 ' + (v.voucher_no || ('#' + v.id)) + ' 复制（原凭证 ' + totalLines +
+        ' 行 → 已带入 ' + srcLines.length + ' 行' +
+        (skipped > 0 ? '，' + skipped + ' 行按你的勾选未带入' : '') + '）；保存后生成新凭证，原凭证不变';
+      ownerHint.className = 'll-owner-hint';
+    }
+    loadAttach(0);
+    setVoucherMode('draft', null);
+    recalc();
+    warnStaleAccounts(false);
+    layer.msg('已带入 ' + srcLines.length + ' 行分录' + (skipped > 0 ? '（未带入 ' + skipped + ' 行）' : '') + '，请核对后保存', { icon: 1, time: 2800 });
   }
 
   function openVoucher(id) {
@@ -2695,12 +3389,23 @@ layui.use(['layer'], function () {
       setVoucherMode(v.status, v.voucher_no);
       loadAttach(v.id);
       recalc();
+      warnStaleAccounts(v.status === 'draft');
     });
   }
 
   function collectVoucher() {
+    // v3.2.2：丢掉尾部的全空行（无科目/无金额/无摘要），避免默认模板残留行导致
+    // "第 N 行还没有选择会计科目" 这类跟业务无关的报错；行号仍与界面前面各行保持一致
+    var trs = Array.prototype.slice.call(document.querySelectorAll('#entryBody tr'));
+    var dropped = 0;
+    while (trs.length > 2 && rowIsBlank(trs[trs.length - 1])) {
+      var lastTr = trs.pop();
+      if (lastTr.parentNode) lastTr.parentNode.removeChild(lastTr);
+      dropped++;
+    }
+    if (dropped) recalc();
     var lines = [];
-    document.querySelectorAll('#entryBody tr').forEach(function (tr) {
+    trs.forEach(function (tr) {
       lines.push({
         account_id: Number(tr.querySelector('[data-f="account_id"]').value || 0),
         summary: tr.querySelector('[data-f="summary"]').value.trim(),
@@ -2799,6 +3504,14 @@ layui.use(['layer'], function () {
       recalc();
     }
   });
+  $('#entryBody').addEventListener('change', function (e) {
+    var f = e.target.getAttribute('data-f');
+    if (f === 'account_id') {
+      e.target.style.borderColor = '';
+      e.target.style.borderWidth = '';
+      warnStaleAccounts(false);
+    }
+  });
   $('#entryBody').addEventListener('click', function (e) {
     if (e.target.getAttribute('data-del')) {
       var tr = e.target.closest('tr');
@@ -2832,6 +3545,10 @@ layui.use(['layer'], function () {
     uploadAttach(e.dataTransfer.files);
   });
   $('#btnAddRow').addEventListener('click', function () { addEntryRow({}); recalc(); });
+  var dropBlankBtn = $('#btnDropBlank');
+  if (dropBlankBtn) dropBlankBtn.addEventListener('click', function () { dropBlankRows(false); });
+  var fixStaleBtn = $('#btnFixStale');
+  if (fixStaleBtn) fixStaleBtn.addEventListener('click', openStaleFixer);
   $('#btnSaveDraft').addEventListener('click', function () { saveVoucher(false); });
   $('#btnSavePost').addEventListener('click', function () { confirmPostVoucher(); });
   $('#btnNewVoucher').addEventListener('click', newVoucher);
@@ -2857,6 +3574,9 @@ layui.use(['layer'], function () {
     sel.value = keep ? cur : '';
   }
 
+  // 凭证查询列排序状态：默认凭证号倒序（刚录入/号最大在最上）
+  S.vSort = { key: 'voucher_no', order: 'desc' };
+
   function loadVoucherList() {
     var period = $('#qPeriod').value || S.period;
     api('voucher.list', {
@@ -2865,12 +3585,17 @@ layui.use(['layer'], function () {
       approval: $('#qApproval').value,
       user: $('#qMaker').value,
       keyword: $('#qKeyword').value.trim(),
+      sort: S.vSort.key,
+      order: S.vSort.order,
       page: S.vPage,
       limit: S.vLimit
     }, function (data, res) {
       fillVoucherUsers(res.users || []);
       if (res.page) S.vPage = res.page;
       var count = res.count || 0;
+      var apOn = approvalOn();
+      // v3.2.2：勾选列只在「待我审批」筛选下出现，普通查询/审批关闭时凭证号前面不放勾选框
+      var showChk = apOn && $('#qApproval').value === 'mine';
       var rows = (data || []).map(function (r) {
         var ops = '<a class="ll-link" data-act="view" data-id="' + r.id + '">查看</a>'
           + (canAct('voucher.edit') ? '<a class="ll-link" data-act="copy" data-id="' + r.id + '">复制</a>' : '')
@@ -2887,26 +3612,26 @@ layui.use(['layer'], function () {
           }
         } else if (r.status === 'posted') {
           if (ap === 'pending') {
-            if (r.can_approve) {
+            if (r.can_approve && apOn) {
               var apLabel = step.step_type === 'leader' ? '终审' : '审核';
               ops += '<a class="ll-link" data-act="approve" data-id="' + r.id + '" data-step-id="' + (step.id || 0) + '" data-step-type="' + esc(step.step_type || 'finance') + '" data-summary="' + esc(r.summary || '') + '" data-maker="' + esc(r.maker || '') + '">' + apLabel + '</a>';
               ops += '<a class="ll-link danger" data-act="reject" data-id="' + r.id + '" data-step-id="' + (step.id || 0) + '">驳回</a>';
             }
-            if (r.can_withdraw) {
+            if (r.can_withdraw && apOn) {
               ops += '<a class="ll-link" data-act="withdraw" data-id="' + r.id + '">撤回</a>';
             }
-            if (r.can_unapprove && !r.can_withdraw) {
+            if (apOn && r.can_unapprove && !r.can_withdraw) {
               ops += '<a class="ll-link danger" data-act="unapprove" data-id="' + r.id + '">撤销流程</a>';
             }
             if (!r.can_approve && !r.can_withdraw && !r.can_unapprove && !r.mine) ops += '<span class="ll-sub">只能查看</span>';
           } else if (ap === 'approved') {
-            if (r.can_unapprove) {
+            if (apOn && r.can_unapprove) {
               ops += '<a class="ll-link danger" data-act="unapprove" data-id="' + r.id + '">撤销流程</a>';
             } else {
               ops += '<span class="ll-sub">已通过锁定</span>';
             }
           } else if (ap === 'rejected') {
-            if (r.can_unapprove) ops += '<a class="ll-link danger" data-act="unapprove" data-id="' + r.id + '">撤销流程</a>';
+            if (apOn && r.can_unapprove) ops += '<a class="ll-link danger" data-act="unapprove" data-id="' + r.id + '">撤销流程</a>';
             if (r.mine) {
               if (canAct('voucher.unpost')) ops += '<a class="ll-link" data-act="unpost" data-id="' + r.id + '">反记账</a>';
               if (canAct('voucher.void')) ops += '<a class="ll-link danger" data-act="void" data-id="' + r.id + '">作废</a>';
@@ -2937,10 +3662,21 @@ layui.use(['layer'], function () {
             apHtml += '<div class="ll-sub ll-nowrap" style="margin-top:3px">' + esc(r.approver) + '</div>';
           }
         }
-        return '<tr><td class="center">' + (r.voucher_no === '' ? '—' : r.voucher_no) + '</td>' +
+        var chk = '';
+        if (showChk) {
+          if (r.status === 'posted' && ap === 'pending') {
+            chk = '<td class="center">' + (r.can_approve
+              ? '<input type="checkbox" class="ll-row-check" value="' + r.id + '" title="勾选后可批量审批">'
+              : '<span class="ll-sub" title="当前节点不是你审批">—</span>') + '</td>';
+          } else {
+            chk = '<td class="center"></td>';
+          }
+        }
+        return '<tr>' + chk + '<td class="center">' + (r.voucher_no === '' ? '—' : r.voucher_no) + '</td>' +
           '<td class="center">' + esc(r.voucher_date) + '</td>' +
           '<td>' + esc(r.summary) + '</td>' +
           '<td class="num">' + money(r.amount) + '</td>' +
+          '<td class="center">' + (r.line_count || 0) + '</td>' +
           '<td class="center">' + r.attachment + (r.attach_count ? ' <span class="ll-attach-badge" title="电子附件 ' + r.attach_count + ' 个"><i class="layui-icon layui-icon-file"></i></span>' : '') + '</td>' +
           '<td class="center"><span class="ll-badge ' + r.status + '">' + esc(r.status_text) + '</span></td>' +
           '<td class="center">' + apHtml + '</td>' +
@@ -2948,12 +3684,26 @@ layui.use(['layer'], function () {
           '<td>' + ops + '</td></tr>';
       }).join('');
 
+      var st = S.vSort;
       $('#voucherList').innerHTML = '<table class="ll-table"><thead><tr>' +
-        '<th style="width:80px" class="center">凭证号</th><th style="width:100px" class="center">日期</th>' +
-        '<th>摘要</th><th style="width:110px" class="num">金额</th><th style="width:60px" class="center">附单</th>' +
-        '<th style="width:74px" class="center">状态</th><th style="width:150px" class="center">审批</th><th style="width:90px" class="center">录入人</th>' +
+        (showChk ? '<th style="width:36px" class="center"><input type="checkbox" id="vAllCheck" title="全选本页可批"></th>' : '') +
+        sortHead(st, 'voucher_no', '凭证号', '80px', null, true) +
+        sortHead(st, 'date', '日期', '100px', null, true) +
+        sortHead(st, 'summary', '摘要', null, null, false) +
+        sortHead(st, 'amount', '金额', '110px', 'num', false) +
+        sortHead(st, 'lines', '行数', '56px', null, true) +
+        sortHead(st, 'attachment', '附单', '60px', null, true) +
+        sortHead(st, 'status', '状态', '74px', null, true) +
+        sortHead(st, 'approval', '审批', '150px', null, true) +
+        sortHead(st, 'maker', '录入人', '90px', null, true) +
         '<th style="width:250px" class="center">操作</th></tr></thead><tbody>' +
-        (rows || '<tr><td colspan="9" class="ll-empty">没有符合条件的凭证</td></tr>') + '</tbody></table>';
+        (rows || '<tr><td colspan="' + (showChk ? 11 : 10) + '" class="ll-empty">没有符合条件的凭证</td></tr>') + '</tbody></table>';
+
+      bindSortHeads($('#voucherList'), S.vSort, function () {
+        S.vPage = 1;
+        loadVoucherList();
+      });
+      bindBatchChecks();
 
       var pages = Math.max(1, Math.ceil(count / S.vLimit));
       $('#voucherPager').innerHTML = pagerHtml(S.vPage, pages, count, '张凭证', S.vLimit);
@@ -2994,11 +3744,15 @@ layui.use(['layer'], function () {
             var stepLabel = stepType === 'leader' ? '单位领导终审' : '财务审核';
             var tip = stepType === 'leader'
               ? '确认单位领导终审通过「' + rsum + '」？终审通过后录入人 ' + rmaker + ' 不能再编辑、反记账或作废。'
-              : '确认财务审核通过「' + rsum + '」？通过后将转单位领导终审。';
+              : ((S.approval && S.approval.family)
+                ? '确认审核通过「' + rsum + '」？家庭审批只有这一级，通过后录入人 ' + rmaker + ' 不能再编辑、反记账或作废。'
+                : '确认财务审核通过「' + rsum + '」？通过后将转单位领导终审。');
             layer.confirm(tip, { icon: 3, title: stepLabel + '通过' }, function (idx) {
               layer.close(idx);
               api('voucher.approve', { id: id, step_id: stepId }, function (res) {
-                layer.msg(res && res.approved ? '终审通过，凭证已锁定' : '财务审核通过，已转单位领导终审', { icon: 1, time: 3500 });
+                layer.msg(res && res.approved
+                  ? ((S.approval && S.approval.family) ? '审批通过，凭证已锁定（家庭一级审批）' : '审批通过（含终审），凭证已锁定')
+                  : '财务审核通过，已转单位领导终审', { icon: 1, time: 3500 });
                 loadVoucherList();
                 refreshNotice();
               });
@@ -3112,6 +3866,27 @@ layui.use(['layer'], function () {
     });
   }
 
+  function accDepth(a) {
+    var d = 0, p = a && a.parent_id, guard = 0;
+    while (p && guard < 12) {
+      var pa = (S.accMap || {})[p];
+      if (!pa) break;
+      d++; p = pa.parent_id; guard++;
+    }
+    return d;
+  }
+
+  function accNameCell(a) {
+    var depth = accDepth(a);
+    var pad = Math.min(depth, 4) * 16;
+    var html = '<span style="display:inline-block;padding-left:' + pad + 'px">';
+    if (depth > 0) html += '<span class="ll-tree-mark">↳</span> ';
+    html += esc(a.name);
+    html += '</span>';
+    if (Number(a.is_leaf) !== 1) html += ' <span class="ll-badge draft">汇总</span>';
+    return html;
+  }
+
   function renderAccounts() {
     var total = S.accounts.length;
     var pages = Math.max(1, Math.ceil(total / S.accountLimit));
@@ -3119,7 +3894,7 @@ layui.use(['layer'], function () {
     var from = (S.accountPage - 1) * S.accountLimit;
     var pageRows = S.accounts.slice(from, from + S.accountLimit);
     var rows = pageRows.map(function (a) {
-      return '<tr><td>' + esc(a.code) + '</td><td>' + esc(a.name) + '</td>' +
+      return '<tr><td>' + esc(a.code) + '</td><td>' + accNameCell(a) + '</td>' +
         '<td class="center">' + esc(a.type_text) + '</td>' +
         '<td class="center">' + esc(a.direction_text) + '</td>' +
         '<td class="num">' + money(a.opening) + '</td>' +
@@ -3246,7 +4021,8 @@ layui.use(['layer'], function () {
     var a = id ? S.accMap[id] : null;
     var parents = S.accounts.filter(function (x) { return !a || x.id !== a.id; });
     var parentOptions = '<option value="0">（无，作为一级科目）</option>' + parents.map(function (x) {
-      return '<option value="' + x.id + '"' + (a && a.parent_id === x.id ? ' selected' : '') + '>' + esc(x.code + ' ' + x.name) + '</option>';
+      var mark = accDepth(x) > 0 ? '　↳ ' : '';
+      return '<option value="' + x.id + '"' + (a && a.parent_id === x.id ? ' selected' : '') + '>' + esc(x.code + ' ' + mark + x.name) + '</option>';
     }).join('');
 
     var typeOptions = Object.keys(TYPE_TEXT).map(function (t) {
@@ -3262,7 +4038,8 @@ layui.use(['layer'], function () {
       '<div class="ll-form-row"><label>科目名称</label><input id="dlgName" class="layui-input" value="' + esc(a ? a.name : '') + '" placeholder="如 库存现金"></div>' +
       '<div class="ll-form-row"><label>科目类型</label><select id="dlgType" class="layui-input">' + typeOptions + '</select></div>' +
       '<div class="ll-form-row"><label>余额方向</label><select id="dlgDirection" class="layui-input">' + dirOptions + '</select></div>' +
-      '<div class="ll-form-row"><label>上级科目</label><select id="dlgParent" class="layui-input">' + parentOptions + '</select></div>' +
+      '<div class="ll-form-row"><label>上级科目</label><div><select id="dlgParent" class="layui-input">' + parentOptions + '</select>' +
+      '<div class="ll-form-tip">选了上级科目，它就是二级（或更深）明细科目；上级会自动变成「汇总」科目，凭证只能选明细科目记账。</div></div></div>' +
       '<div class="ll-form-row"><label>期初余额</label><input id="dlgOpening" class="layui-input" value="' + (a ? money(a.opening) : '0.00') + '"></div>' +
       '<div class="ll-form-row"><label>状态</label><select id="dlgStatus" class="layui-input">' +
       '<option value="1"' + (!a || a.status === 1 ? ' selected' : '') + '>启用</option>' +
@@ -3605,6 +4382,51 @@ layui.use(['layer'], function () {
     sel.value = selected ? String(selected) : '0';
   }
 
+  // ---------------- 审批方式（三选一） ----------------
+  function currentApprovalMode() {
+    var el = document.querySelector('input[name="approvalMode"]:checked');
+    return el ? el.value : 'off';
+  }
+
+  function setApprovalModeUI(mode, allowSelf, enabled) {
+    if (!/^(off|family|unit)$/.test(mode)) mode = enabled ? 'unit' : 'off';
+    document.querySelectorAll('input[name="approvalMode"]').forEach(function (el) {
+      el.checked = (el.value === mode);
+    });
+    $('#setApprovalAllowSelf').checked = (allowSelf !== false);
+    S.approvalAllowSelfTouched = false;
+    refreshApprovalModeRows();
+  }
+
+  function refreshApprovalModeRows() {
+    var mode = currentApprovalMode();
+    var rowFinance = $('#rowApprovalFinance');
+    var rowSelf = $('#rowApprovalSelf');
+    var rowLeader = $('#rowApprovalLeader');
+    var rowThr = $('#rowApprovalThreshold');
+    var hint = $('#approvalModeHint');
+    var rule = $('#approvalRuleHint');
+    if (rowFinance) rowFinance.style.display = (mode === 'off') ? 'none' : '';
+    if (rowSelf) rowSelf.style.display = (mode === 'off') ? 'none' : '';
+    if (rowLeader) rowLeader.style.display = (mode === 'unit') ? '' : 'none';
+    if (rowThr) rowThr.style.display = (mode === 'unit') ? '' : 'none';
+    if (hint) {
+      hint.className = 'll-approval-hint ' + mode;
+      hint.innerHTML = mode === 'off'
+        ? '<b>不需要审批</b>：记账即定稿，凭证查询、凭证详情、工作台都不再出现「提交审批 / 审核 / 驳回 / 批量审批」等按钮，审批筛选也能正常看历史记录。'
+        : (mode === 'family'
+          ? '<b>家庭审批</b>：记账后自动进入一级「财务审核」，审核通过即定稿，不设领导终审、不看金额阈值；适合家庭/小团队。'
+          : '<b>单位审批</b>：财务审核 → 金额达到阈值时再加单位领导终审；财务与领导必须分别指定且不能是同一人。');
+    }
+    if (rule) {
+      rule.textContent = mode === 'off'
+        ? '保存为「不需要审批」时，系统会自动结束在途审批（相关凭证回到未提交状态）；已通过/已驳回的凭证保留审批痕迹，只作只读展示。'
+        : (mode === 'family'
+          ? '审批顺序：财务审核（一级，审核通过即定稿）。驳回后录入人可反记账修改，重新提交会生成新一轮审批。'
+          : '审批顺序：财务审核 →（金额≥阈值时）单位领导终审。财务审核人与单位领导不能是同一人；驳回后录入人可反记账修改。');
+    }
+  }
+
   function loadSetting() {
     api('me', {}, function (d) {
       $('#setCompany').value = d.company_name || '';
@@ -3622,12 +4444,14 @@ layui.use(['layer'], function () {
       $('#setPageSizePeriod').value = ps.period || 20;
       $('#setPageSizeLog').value = ps.log || 20;
       $('#setPageSizeBackup').value = ps.backup || 20;
+      if ($('#setPageSizeUser')) $('#setPageSizeUser').value = ps.user || 20;
+      S.userLimit = ps.user || 20;
       $('#setCaptcha').checked = (d.login_captcha !== 0);
       $('#setNoRule').value = d.voucher_no_rule || '{SEQ}';
       var ap = d.approval || {};
-      $('#setApprovalEnabled').checked = !!ap.enabled;
+      setApprovalModeUI(ap.mode || (ap.enabled ? 'unit' : 'off'), ap.allow_self !== false, !!ap.enabled);
       $('#setApprovalThreshold').value = ap.threshold || '5000.00';
-      api('users.list', {}, function (rows) {
+      api('users.list', { all: 1 }, function (rows) {
         fillApprovalUserSelect($('#setApprovalFinance'), rows, ap.finance_uid || 0);
         fillApprovalUserSelect($('#setApprovalLeader'), rows, ap.leader_uid || 0);
       }, function () {
@@ -3640,6 +4464,19 @@ layui.use(['layer'], function () {
       $('#btnSaveCompany').title = canSetting ? '' : '当前账号没有「保存系统设置」权限';
     });
   }
+  document.querySelectorAll('input[name="approvalMode"]').forEach(function (el) {
+    el.addEventListener('change', function () {
+      refreshApprovalModeRows();
+      // 未手动改过「本人审核」时，按模式给默认值：家庭默认允许自审，单位默认不允许
+      if (!S.approvalAllowSelfTouched) {
+        $('#setApprovalAllowSelf').checked = (currentApprovalMode() === 'family');
+      }
+    });
+  });
+  $('#setApprovalAllowSelf').addEventListener('change', function () {
+    S.approvalAllowSelfTouched = true;
+  });
+
   $('#btnSaveCompany').addEventListener('click', function () {
     var p = {
       company_name: $('#setCompany').value.trim(),
@@ -3656,9 +4493,11 @@ layui.use(['layer'], function () {
       page_size_period: $('#setPageSizePeriod').value,
       page_size_log: $('#setPageSizeLog').value,
       page_size_backup: $('#setPageSizeBackup').value,
+      page_size_user: $('#setPageSizeUser').value,
       login_captcha: $('#setCaptcha').checked ? 1 : 0,
       voucher_no_rule: $('#setNoRule').value.trim(),
-      approval_enabled: $('#setApprovalEnabled').checked ? 1 : 0,
+      approval_mode: currentApprovalMode(),
+      approval_allow_self: $('#setApprovalAllowSelf').checked ? 1 : 0,
       approval_finance_uid: Number($('#setApprovalFinance').value || 0),
       approval_leader_uid: Number($('#setApprovalLeader').value || 0),
       approval_leader_threshold: $('#setApprovalThreshold').value
@@ -3675,6 +4514,7 @@ layui.use(['layer'], function () {
     var pp = parseInt(p.page_size_period, 10);
     var pl = parseInt(p.page_size_log, 10);
     var pb = parseInt(p.page_size_backup, 10);
+    var pu = parseInt(p.page_size_user, 10);
     if (!(pa >= 5 && pa <= 100)) { layer.msg('会计科目每页条数应在 5 ～ 100 之间', { icon: 2 }); return; }
     if (!(po >= 5 && po <= 100)) { layer.msg('期初余额每页条数应在 5 ～ 100 之间', { icon: 2 }); return; }
     if (!(pv >= 5 && pv <= 100)) { layer.msg('凭证每页条数应在 5 ～ 100 之间', { icon: 2 }); return; }
@@ -3682,28 +4522,37 @@ layui.use(['layer'], function () {
     if (!(pp >= 5 && pp <= 100)) { layer.msg('期末处理每页条数应在 5 ～ 100 之间', { icon: 2 }); return; }
     if (!(pl >= 5 && pl <= 100)) { layer.msg('操作日志每页条数应在 5 ～ 100 之间', { icon: 2 }); return; }
     if (!(pb >= 5 && pb <= 100)) { layer.msg('备份列表每页条数应在 5 ～ 100 之间', { icon: 2 }); return; }
+    if (!(pu >= 5 && pu <= 100)) { layer.msg('账号列表每页条数应在 5 ～ 100 之间', { icon: 2 }); return; }
     if (!p.voucher_no_rule) { layer.msg('凭证号规则不能为空', { icon: 2 }); return; }
     if (p.voucher_no_rule.indexOf('{SEQ') === -1) { layer.msg('凭证号规则里必须包含流水段 {SEQ}', { icon: 2 }); return; }
     var th = Number(p.approval_leader_threshold);
     if (!isFinite(th) || th < 0) { layer.msg('终审金额阈值必须是 0 或正数', { icon: 2 }); return; }
-    if (p.approval_enabled) {
-      if (!p.approval_finance_uid) { layer.msg('请选择财务审核人', { icon: 2 }); return; }
+    var mode = p.approval_mode || 'off';
+    if (mode !== 'off' && !p.approval_finance_uid) { layer.msg('请选择财务审核人', { icon: 2 }); return; }
+    if (mode === 'unit') {
       if (!p.approval_leader_uid) { layer.msg('请选择单位领导终审人', { icon: 2 }); return; }
       if (p.approval_finance_uid === p.approval_leader_uid) { layer.msg('财务审核人与单位领导不能是同一人', { icon: 2 }); return; }
     }
-    api('option.save', p, function () {
-      layer.msg('已保存', { icon: 1 });
+    api('option.save', p, function (res, raw) {
+      layer.msg((raw && raw.msg) || '已保存', { icon: 1, time: 3000 });
       S.approval = {
-        enabled: !!p.approval_enabled,
+        enabled: mode !== 'off',
+        mode: mode,
+        family: mode === 'family',
+        unit: mode === 'unit',
+        allow_self: !!p.approval_allow_self,
         finance_uid: p.approval_finance_uid,
         leader_uid: p.approval_leader_uid,
         threshold: money(th)
       };
+      if (S.tab === 'vouchers') loadVoucherList();
+      if (S.tab === 'dashboard') loadDashboard();
+      refreshNotice();
       applyLoginCaptcha(p.login_captcha === 1);
       applyBranding(p);
       S.lockSeconds = m * 60;
       S.tabMax = tm;
-      S.pageSizes = { account: pa, opening: po, voucher: pv, detail: pd, period: pp, log: pl, backup: pb };
+      S.pageSizes = { account: pa, opening: po, voucher: pv, detail: pd, period: pp, log: pl, backup: pb, user: pu };
       S.accountLimit = pa;
       S.openingLimit = po;
       S.vLimit = pv;
@@ -3711,6 +4560,8 @@ layui.use(['layer'], function () {
       S.periodLimit = pp;
       S.logLimit = pl;
       S.backupLimit = pb;
+      S.userLimit = pu;
+      if (S.tab === 'users') loadUsers(1);
       if (S.tab === 'accounts' && S.accounts.length) renderAccounts();
       if (S.tab === 'opening') loadOpening(1);
       lastActive = Date.now();

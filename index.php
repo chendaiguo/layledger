@@ -34,7 +34,7 @@ try {
 <title><?= htmlspecialchars($titlePrefix, ENT_QUOTES, 'UTF-8') ?> · 复式记账系统</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="stylesheet" href="<?= $layuiCss ?>">
-<link rel="stylesheet" href="static/theme.css?v=29">
+<link rel="stylesheet" href="static/theme.css?v=37">
 </head>
 <body>
 
@@ -150,7 +150,10 @@ try {
           <div class="layui-card" id="dashApprovalCard" style="display:none">
             <div class="layui-card-header">
               待我审批
-              <span class="ll-right"><a class="ll-link" id="dashApprovalAll">查看全部</a></span>
+              <span class="ll-right">
+                <a class="ll-link" id="dashBatchBtn" style="display:none">批量通过</a>
+                <a class="ll-link" id="dashApprovalAll">查看全部</a>
+              </span>
             </div>
             <div class="layui-card-body">
               <div id="dashApprovalList" class="ll-table-wrap"></div>
@@ -208,14 +211,20 @@ try {
                 </ul>
               </div>
 
+              <div class="ll-stale-bar" id="staleBar" style="display:none">
+                <i class="layui-icon layui-icon-tips"></i>
+                <span id="staleText"></span>
+                <button type="button" class="layui-btn layui-btn-xs layui-btn-danger" id="btnFixStale">批量改选明细</button>
+              </div>
+
               <table class="ll-entry-table">
                 <thead>
                   <tr>
-                    <th style="width:34%">摘要</th>
-                    <th style="width:28%">会计科目</th>
+                    <th style="width:30%">摘要</th>
+                    <th style="width:26%">会计科目</th>
                     <th style="width:15%">借方金额</th>
                     <th style="width:15%">贷方金额</th>
-                    <th style="width:8%">操作</th>
+                    <th style="width:14%">操作</th>
                   </tr>
                 </thead>
                 <tbody id="entryBody"></tbody>
@@ -224,7 +233,9 @@ try {
                     <td colspan="2" class="ll-tfoot-label">合计 <span id="sumHint" class="ll-sum-hint"></span></td>
                     <td id="sumDebit" class="ll-sum">0.00</td>
                     <td id="sumCredit" class="ll-sum">0.00</td>
-                    <td><button type="button" class="layui-btn layui-btn-xs" id="btnAddRow">加行</button></td>
+                    <td><button type="button" class="layui-btn layui-btn-xs" id="btnAddRow">加行</button>
+                        <button type="button" class="layui-btn layui-btn-xs layui-btn-primary" id="btnDropBlank"
+                                title="删除没有科目、没有金额、也没有摘要的空行">删空行</button></td>
                   </tr>
                 </tfoot>
               </table>
@@ -267,6 +278,7 @@ try {
                 </select>
                 <input id="qKeyword" class="layui-input" placeholder="凭证号 / 摘要 / 金额">
                 <button class="layui-btn layui-btn-normal" id="qSearch">查询</button>
+                <button class="layui-btn layui-btn-primary" id="qBatchApprove" style="display:none" title="先在列表里勾选可审批的凭证">批量审批</button>
                 <button class="layui-btn ll-btn-main" id="qNew">新增凭证</button>
               </div>
               <div id="voucherList" class="ll-table-wrap"></div>
@@ -423,8 +435,25 @@ try {
               </span>
             </div>
             <div class="layui-card-body">
-              <div class="ll-hint">角色只决定默认权限；勾选「自定义权限」后，可按账号单独控制能进哪些菜单、能做哪些操作。</div>
+              <div class="ll-hint">角色只决定默认权限；勾选「自定义权限」后，可按账号单独控制能进哪些菜单、能做哪些操作。列表按「最新添加的账号」排在最前，每页条数可在「系统设置」里调整。</div>
               <div id="userTable" class="ll-table-wrap"></div>
+              <div class="ll-pager" id="userPager"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 角色管理 -->
+        <div class="ll-panel" id="p-roles" style="display:none">
+          <div class="layui-card">
+            <div class="layui-card-header">
+              角色管理
+              <span class="ll-right">
+                <button class="layui-btn layui-btn-sm ll-btn-main" id="btnAddRole"><i class="layui-icon layui-icon-add-1"></i> 新增角色</button>
+              </span>
+            </div>
+            <div class="layui-card-body">
+              <div class="ll-hint">内置「管理员／会计／只读」三个角色权限固定、不可改名和删除，但可以「复制」出自定义角色再按需调整。自定义角色可自行勾选菜单与操作，账号在「账号权限」里可挂任意角色，也能在角色权限之上再做账号级微调。</div>
+              <div id="roleTable" class="ll-table-wrap"></div>
             </div>
           </div>
         </div>
@@ -542,27 +571,37 @@ try {
                 </div>
               </div>
               <div class="ll-setting-divider"><span>凭证审批</span></div>
-              <div class="ll-form-row">
-                <label>分级审批</label>
-                <label class="ll-check"><input type="checkbox" id="setApprovalEnabled"><i></i>启用「财务审核 + 单位领导终审」</label>
-                <span class="ll-hint-inline">关闭后记账只生成凭证，不自动进入审批</span>
+              <div class="ll-form-row ll-form-row-top">
+                <label>审批方式</label>
+                <div class="ll-radio-group">
+                  <label class="ll-radio"><input type="radio" name="approvalMode" value="off"><i></i>不需要审批</label>
+                  <label class="ll-radio"><input type="radio" name="approvalMode" value="family"><i></i>家庭审批（一级）</label>
+                  <label class="ll-radio"><input type="radio" name="approvalMode" value="unit"><i></i>单位审批（分级）</label>
+                </div>
+
               </div>
-              <div class="ll-form-row">
+              <div class="ll-approval-hint" id="approvalModeHint"></div>
+              <div class="ll-form-row" id="rowApprovalFinance">
                 <label class="ll-label-wide">财务审核人</label>
                 <select id="setApprovalFinance" class="layui-input ll-w240"></select>
-                <span class="ll-hint-inline">所有已记账凭证先由该账号审核；不能是制单人本人</span>
+                <span class="ll-hint-inline" id="hintApprovalFinance">已记账凭证先由该账号审核</span>
               </div>
-              <div class="ll-form-row">
+              <div class="ll-form-row" id="rowApprovalSelf">
+                <label class="ll-label-wide">本人审核</label>
+                <label class="ll-check"><input type="checkbox" id="setApprovalAllowSelf"><i></i>允许审批人审核自己录入的凭证</label>
+                <span class="ll-hint-inline">家庭场景默认开启：一个人记账 + 一个人（或本人）审核都能走完流程</span>
+              </div>
+              <div class="ll-form-row" id="rowApprovalLeader">
                 <label class="ll-label-wide">单位领导终审</label>
                 <select id="setApprovalLeader" class="layui-input ll-w240"></select>
                 <span class="ll-hint-inline">金额达到阈值时，财务审核通过后再由该账号终审</span>
               </div>
-              <div class="ll-form-row">
+              <div class="ll-form-row" id="rowApprovalThreshold">
                 <label class="ll-label-wide">终审金额阈值</label>
                 <input id="setApprovalThreshold" type="number" min="0" step="0.01" class="layui-input ll-w120" value="5000.00">
-                <span class="ll-hint-inline">单位：元。金额低于阈值只走财务审核；达到或超过阈值加走单位领导终审</span>
+                <span class="ll-hint-inline">单位：元。低于阈值只走财务审核；达到或超过阈值再加单位领导终审</span>
               </div>
-              <div class="ll-rule-hint">审批顺序：财务审核 →（金额≥阈值时）单位领导终审。制单人不能审批自己的凭证；财务审核人与单位领导不能是同一人；驳回后录入人可反记账修改，重新提交会生成新一轮审批。</div>
+              <div class="ll-rule-hint" id="approvalRuleHint">家庭审批：记账后进入「财务审核」，审核通过即定稿（只有一级）；单位审批：财务审核 →（金额≥阈值时）单位领导终审。驳回后录入人可反记账修改，重新提交会生成新一轮审批。</div>
               <div class="ll-form-row">
                 <label>锁屏空闲</label>
                 <input id="setLockMinutes" type="number" min="1" max="120" class="layui-input ll-w80" value="10">
@@ -610,6 +649,11 @@ try {
                 <span class="ll-hint-inline">数据库备份列表每页显示条数（5～100，默认 20）</span>
               </div>
               <div class="ll-form-row">
+                <label>账号每页</label>
+                <input id="setPageSizeUser" type="number" min="5" max="100" step="5" class="layui-input ll-w80" value="20">
+                <span class="ll-hint-inline">账号与权限列表每页显示条数（5～100，默认 20）</span>
+              </div>
+              <div class="ll-form-row">
                 <label>登录验证码</label>
                 <label class="ll-check"><input type="checkbox" id="setCaptcha" checked><i></i>登录时必须输入图形验证码</label>
                 <span class="ll-hint-inline">关闭后登录只需账号密码，建议对外网开放的站点保持开启</span>
@@ -628,7 +672,7 @@ try {
       <span class="ll-foot-dot">·</span>
       <span id="footCopyright">All rights reserved.</span>
       <span class="ll-foot-dot">·</span>
-      <span>Powered by LayLedger 莱账 v3.1.6</span>
+      <span>Powered by LayLedger 莱账 v3.2.4</span>
       </div>
       <div class="ll-foot-line ll-foot-beian" id="footBeian" style="display:none">
       <a id="footIcp" href="https://beian.miit.gov.cn/" target="_blank" rel="noopener" style="display:none"></a>
@@ -702,6 +746,6 @@ try {
 </div>
 
 <script src="<?= $layuiJs ?>"></script>
-<script src="static/app.js?v=29"></script>
+<script src="static/app.js?v=37"></script>
 </body>
 </html>
