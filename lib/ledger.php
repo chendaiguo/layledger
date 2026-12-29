@@ -1270,7 +1270,7 @@ function voucher_get(int $id): array
 }
 
 /** 明细账：某科目在某期间的连续账页 */
-function report_detail(int $accountId, string $period, int $page = 1, int $limit = 20): array
+function report_detail(int $accountId, string $period, int $page = 1, int $limit = 20, string $sort = 'date', string $order = 'asc'): array
 {
     $acc = account_by_id($accountId);
     if (!$acc) {
@@ -1291,10 +1291,24 @@ function report_detail(int $accountId, string $period, int $page = 1, int $limit
         ? to_cents($pre['pre_d']) - to_cents($pre['pre_c'])
         : to_cents($pre['pre_c']) - to_cents($pre['pre_d']));
 
+    // v3.2.5：表头排序（日期/凭证号/摘要/借方/贷方）；余额列始终按当前行序累计
+    $detSortMap = [
+        'date'    => 'v.voucher_date',
+        'no'      => 'CAST(v.voucher_no AS UNSIGNED)',
+        'summary' => 'e.summary',
+        'debit'   => 'CAST(e.debit AS DECIMAL(18,2))',
+        'credit'  => 'CAST(e.credit AS DECIMAL(18,2))',
+        'line'    => 'e.line_no',
+    ];
+    $detSortKey = isset($detSortMap[$sort]) ? $sort : 'date';
+    $detDir     = $order === 'desc' ? 'DESC' : 'ASC';
+    $detOrder   = ' ORDER BY ' . $detSortMap[$detSortKey] . ' ' . $detDir .
+                  ($detSortKey === 'date' ? ', v.id ' . $detDir : ', v.voucher_date ASC, v.id ASC') .
+                  ', e.line_no ASC';
+
     $st = db()->prepare("SELECT v.voucher_date, v.voucher_no, v.id, e.summary, e.debit, e.credit, e.line_no
         FROM ll_entry e INNER JOIN ll_voucher v ON v.id = e.voucher_id
-        WHERE v.status='posted' AND e.account_id = ? AND v.period = ?
-        ORDER BY v.voucher_date, v.voucher_no, e.line_no");
+        WHERE v.status='posted' AND e.account_id = ? AND v.period = ?" . $detOrder);
     $st->execute([$accountId, $period]);
 
     $bal  = $open;
@@ -1347,6 +1361,8 @@ function report_detail(int $accountId, string $period, int $page = 1, int $limit
         'total_credit' => fmt_cents($tc),
         'ending'    => fmt_cents(abs($bal)),
         'end_dir'   => $bal >= 0 ? '借' : '贷',
+        'sort'      => $detSortKey,
+        'order'     => strtolower($detDir),
     ];
 }
 

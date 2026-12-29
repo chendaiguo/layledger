@@ -1143,7 +1143,10 @@ guard_act($act);
             if ($accountId <= 0) {
                 fail('请选择会计科目');
             }
-            ok(report_detail($accountId, $period, $page, $limit));
+            // v3.2.5：明细账表头排序
+            $dSort = (string)inp('sort', 'date');
+            $dOrder = strtolower((string)inp('order', 'asc')) === 'desc' ? 'desc' : 'asc';
+            ok(report_detail($accountId, $period, $page, $limit, $dSort, $dOrder));
         }
 
         case 'report.balance': {
@@ -1710,6 +1713,23 @@ guard_act($act);
             }
             $ws = $where ? (' WHERE ' . implode(' AND ', $where)) : '';
 
+            // v3.2.5：表头排序（列名白名单，避免注入）
+            $logSortMap = [
+                'created_at' => 'created_at',
+                'username'   => 'username',
+                'real_name'  => 'real_name',
+                'category'   => 'category',
+                'action'     => 'action',
+                'target'     => 'target',
+                'detail'     => 'detail',
+                'ip'         => 'ip',
+                'id'         => 'id',
+            ];
+            $logSortKey = (string)inp('sort', 'created_at');
+            $logSortCol = $logSortMap[$logSortKey] ?? 'created_at';
+            $logSortDir = strtolower((string)inp('order', 'desc')) === 'asc' ? 'ASC' : 'DESC';
+            $logOrder   = ' ORDER BY ' . $logSortCol . ' ' . $logSortDir . ', id ' . $logSortDir;
+
             $cst = db()->prepare('SELECT COUNT(*) FROM ll_log' . $ws);
             $cst->execute($args);
             $total = (int)$cst->fetchColumn();
@@ -1717,7 +1737,7 @@ guard_act($act);
             if ($page > $pages) { $page = $pages; }
 
             $st = db()->prepare('SELECT id, user_id, username, real_name, category, action, target, detail, ip, created_at
-                                 FROM ll_log' . $ws . ' ORDER BY id DESC LIMIT ' . $limit . ' OFFSET ' . (($page - 1) * $limit));
+                                 FROM ll_log' . $ws . $logOrder . ' LIMIT ' . $limit . ' OFFSET ' . (($page - 1) * $limit));
             $st->execute($args);
             $rows = $st->fetchAll();
 
@@ -1729,6 +1749,8 @@ guard_act($act);
                 'page'  => $page,
                 'pages' => $pages,
                 'limit' => $limit,
+                'sort'  => $logSortCol,
+                'order' => strtolower($logSortDir),
                 'users' => $users,
             ]);
         }
@@ -1773,7 +1795,44 @@ guard_act($act);
                     'created_at' => $r['created_at'],
                 ];
             }
-            ok($out);
+
+            // v3.2.5：表头排序（数据是内置+自定义，量小，PHP 端排序即可）
+            $roleSortKey = (string)inp('sort', '');
+            $roleSortDir = strtolower((string)inp('order', 'desc')) === 'asc' ? 1 : -1;
+            if ($roleSortKey !== '') {
+                $valid = [
+                    'name'   => 'name',
+                    'kind'   => 'kind',
+                    'base'   => 'base',
+                    'users'  => 'users',
+                    'status' => 'status',
+                    'sort'   => 'sort',
+                    'created_at' => 'created_at',
+                ];
+                if (!isset($valid[$roleSortKey])) {
+                    fail('不支持按这一列排序');
+                }
+                $k = $roleSortKey;
+                usort($out, function ($a, $b) use ($k, $roleSortDir) {
+                    $va = $a[$k];
+                    $vb = $b[$k];
+                    if (is_numeric($va) && is_numeric($vb)) {
+                        $cmp = ($va <=> $vb);
+                    } else {
+                        $cmp = strcmp((string)$va, (string)$vb);
+                    }
+                    if ($cmp === 0) {
+                        $cmp = ($a['id'] <=> $b['id']);
+                        return $cmp;
+                    }
+                    return $cmp * $roleSortDir;
+                });
+            }
+            ok([
+                'rows'  => $out,
+                'sort'  => $roleSortKey,
+                'order' => $roleSortDir === 1 ? 'asc' : 'desc',
+            ]);
         }
 
         case 'roles.save': {
@@ -1886,8 +1945,23 @@ guard_act($act);
                 $page = $pages;
             }
             $offset = ($page - 1) * $limit;
-            $rows = db()->query('SELECT id, username, real_name, avatar, role, role_id, status, perms, acts, last_login, created_at
-                                 FROM ll_user ORDER BY id DESC LIMIT ' . (int)$limit . ' OFFSET ' . (int)$offset)->fetchAll();
+            // v3.2.5：表头排序（列名白名单；角色列按角色名排，未挂角色的按内置角色名）
+            $userSortMap = [
+                'username'   => 'u.username',
+                'real_name'  => 'u.real_name',
+                'role'       => "COALESCE(r.name, u.role)",
+                'status'     => 'u.status',
+                'last_login' => "IFNULL(u.last_login,'')",
+                'created_at' => 'u.created_at',
+                'id'         => 'u.id',
+            ];
+            $userSortKey = (string)inp('sort', 'id');
+            $userSortCol = $userSortMap[$userSortKey] ?? 'u.id';
+            $userSortDir = strtolower((string)inp('order', 'desc')) === 'asc' ? 'ASC' : 'DESC';
+            $rows = db()->query('SELECT u.id, u.username, u.real_name, u.avatar, u.role, u.role_id, u.status, u.perms, u.acts,
+                                        u.last_login, u.created_at, r.name AS rname
+                                 FROM ll_user u LEFT JOIN ll_role r ON r.id = u.role_id
+                                 ORDER BY ' . $userSortCol . ' ' . $userSortDir . ', u.id DESC LIMIT ' . (int)$limit . ' OFFSET ' . (int)$offset)->fetchAll();
             $roleMap = [];
             foreach (role_all() as $rr) {
                 $roleMap[(int)$rr['id']] = $rr;
@@ -1896,7 +1970,8 @@ guard_act($act);
             foreach ($rows as $r) {
                 $p = perms_of((int)$r['id'], (string)$r['role']);
                 $rid = (int)($r['role_id'] ?? 0);
-                $rname = isset($roleMap[$rid]) ? (string)$roleMap[$rid]['name'] : ($rid > 0 ? '未知名角色' : '');
+                $rname = !empty($r['rname']) ? (string)$r['rname']
+                    : (isset($roleMap[$rid]) ? (string)$roleMap[$rid]['name'] : ($rid > 0 ? '未知名角色' : ''));
                 $out[] = [
                     'id'        => (int)$r['id'],
                     'username'  => $r['username'],
@@ -1922,6 +1997,8 @@ guard_act($act);
                 'page'  => $page,
                 'pages' => $pages,
                 'limit' => $limit,
+                'sort'  => $userSortKey,
+                'order' => strtolower($userSortDir),
             ]);
         }
 

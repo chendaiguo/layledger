@@ -34,7 +34,7 @@ try {
 <title><?= htmlspecialchars($titlePrefix, ENT_QUOTES, 'UTF-8') ?> · 复式记账系统</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="stylesheet" href="<?= $layuiCss ?>">
-<link rel="stylesheet" href="static/theme.css?v=37">
+<link rel="stylesheet" href="static/theme.css?v=38">
 </head>
 <body>
 
@@ -672,7 +672,7 @@ try {
       <span class="ll-foot-dot">·</span>
       <span id="footCopyright">All rights reserved.</span>
       <span class="ll-foot-dot">·</span>
-      <span>Powered by LayLedger 莱账 v3.2.4</span>
+      <span>Powered by LayLedger 莱账 v3.2.5</span>
       </div>
       <div class="ll-foot-line ll-foot-beian" id="footBeian" style="display:none">
       <a id="footIcp" href="https://beian.miit.gov.cn/" target="_blank" rel="noopener" style="display:none"></a>
@@ -746,6 +746,6 @@ try {
 </div>
 
 <script src="<?= $layuiJs ?>"></script>
-<script src="static/app.js?v=37"></script>
+<script src="static/app.js?v=38"></script>
 </body>
 </html>

@@ -533,16 +533,27 @@ layui.use(['layer'], function () {
     return ACT_OPTS.map(function (a) { return a.k; });
   }
 
+  // 账号列表排序状态（v3.2.5）：默认不指定列，按最新添加的账号在最前（id 倒序）
+  S.userSort = { key: '', order: 'desc' };
+
   function loadUsers(page) {
     if (page) S.userPage = page;
-    api('users.list', { page: S.userPage || 1, limit: S.userLimit || 20 }, function (rows, res) {
+    api('users.list', {
+      page: S.userPage || 1,
+      limit: S.userLimit || 20,
+      sort: S.userSort.key || 'id',
+      order: S.userSort.order
+    }, function (rows, res) {
       S.userPage = (res && res.page) || 1;
       var pages = (res && res.pages) || 1;
       var total = (res && res.total) || rows.length;
       var html = '<table class="ll-table"><thead><tr>' +
-        '<th style="width:130px">账号</th><th style="width:110px">姓名</th>' +
-        '<th style="width:90px" class="center">角色</th><th>权限</th>' +
-        '<th style="width:80px" class="center">状态</th><th style="width:150px">最后登录</th>' +
+        sortHead(S.userSort, 'username', '账号', '130px') +
+        sortHead(S.userSort, 'real_name', '姓名', '110px') +
+        sortHead(S.userSort, 'role', '角色', '90px', null, true) +
+        '<th>权限</th>' +
+        sortHead(S.userSort, 'status', '状态', '80px', null, true) +
+        sortHead(S.userSort, 'last_login', '最后登录', '150px') +
         '<th style="width:180px" class="center">操作</th></tr></thead><tbody>';
       rows.forEach(function (r) {
         var permText = (r.custom ? '<span class="ll-badge posted">账号自定义</span> ' : '<span class="ll-badge draft">' + (r.role_name ? '角色「' + esc(r.role_name) + '」' : '角色默认') + '</span> ') +
@@ -571,6 +582,7 @@ layui.use(['layer'], function () {
         upager.innerHTML = pagerHtml(S.userPage, pages, total, '个账号', S.userLimit || 20);
         bindPager(upager, pages, function (p) { loadUsers(p); });
       }
+      bindSortHeads($('#userTable'), S.userSort, function () { loadUsers(1); });
 
       $('#userTable').querySelectorAll('[data-edit]').forEach(function (a) {
         a.addEventListener('click', function () {
@@ -619,8 +631,9 @@ layui.use(['layer'], function () {
   // 角色定义列表（内置三角色 + 自定义角色）；接口拿不到时退回内置三角色
   function fetchRoles(cb) {
     if (S.roles && S.roles.length) { cb(S.roles); return; }
-    api('roles.list', {}, function (rows) {
-      S.roles = (rows || []).map(function (r) {
+    api('roles.list', {}, function (d) {
+      var list = (d && d.rows) || d || [];
+      S.roles = list.map(function (r) {
         return {
           id: r.id, name: r.name, kind: r.kind, base: r.base, status: r.status,
           menus: r.perms, acts: r.acts, eff_menus: r.menus, eff_acts: r.acts_eff
@@ -646,23 +659,29 @@ layui.use(['layer'], function () {
     return { menus: roleMenus(r.base), acts: roleActs(r.base) };
   }
 
-  /* ---------------- 角色管理（v3.2.3） ---------------- */
+  /* ---------------- 角色管理（v3.2.3，列表排序 v3.2.5） ---------------- */
   var BASE_TEXT = { admin: '管理员', accountant: '会计', viewer: '只读' };
+  // 默认不指定列，沿用「排序值 sort、id」的自定义顺序；点表头才切换
+  S.roleSort = { key: '', order: 'asc' };
 
   function loadRoles() {
     if (!canMenu('roles')) return;
-    api('roles.list', {}, function (rows) {
-      S.roles = (rows || []).map(function (r) {
+    api('roles.list', { sort: S.roleSort.key, order: S.roleSort.order }, function (d) {
+      var rows = (d && d.rows) || [];
+      S.roles = rows.map(function (r) {
         return {
           id: r.id, name: r.name, kind: r.kind, base: r.base, status: r.status,
           menus: r.perms, acts: r.acts, eff_menus: r.menus, eff_acts: r.acts_eff
         };
       });
       var html = '<table class="ll-table"><thead><tr>' +
-        '<th style="width:170px">角色名称</th><th style="width:100px" class="center">类型</th>' +
-        '<th style="width:130px" class="center">基础角色</th>' +
-        '<th>权限范围</th><th style="width:70px" class="center">账号数</th>' +
-        '<th style="width:80px" class="center">状态</th><th style="width:170px" class="center">操作</th></tr></thead><tbody>';
+        sortHead(S.roleSort, 'name', '角色名称', '170px') +
+        sortHead(S.roleSort, 'kind', '类型', '100px', null, true) +
+        sortHead(S.roleSort, 'base', '基础角色', '130px', null, true) +
+        '<th>权限范围</th>' +
+        sortHead(S.roleSort, 'users', '账号数', '70px', null, true) +
+        sortHead(S.roleSort, 'status', '状态', '80px', null, true) +
+        '<th style="width:170px" class="center">操作</th></tr></thead><tbody>';
       if (!rows.length) {
         html += '<tr><td colspan="7" class="center ll-muted" style="padding:30px">还没有角色</td></tr>';
       }
@@ -686,6 +705,7 @@ layui.use(['layer'], function () {
       });
       html += '</tbody></table>';
       $('#roleTable').innerHTML = html;
+      bindSortHeads($('#roleTable'), S.roleSort, function () { loadRoles(); });
 
       $('#roleTable').querySelectorAll('[data-redit]').forEach(function (a) {
         a.addEventListener('click', function () {
@@ -1012,6 +1032,9 @@ layui.use(['layer'], function () {
     if (cur) sel.value = cur;
   }
 
+  // 操作日志排序状态（v3.2.5）：默认按时间倒序，最新操作在最上
+  S.logSort = { key: 'created_at', order: 'desc' };
+
   function loadLogs() {
     if (!canMenu('logs')) return;
     var payload = {
@@ -1021,7 +1044,9 @@ layui.use(['layer'], function () {
       category: $('#logCat').value,
       from: $('#logFrom').value,
       to: $('#logTo').value,
-      q: ($('#logQ').value || '').trim()
+      q: ($('#logQ').value || '').trim(),
+      sort: S.logSort.key,
+      order: S.logSort.order
     };
     api('log.list', payload, function (d) {
       S.logPage = d.page || 1;
@@ -1029,9 +1054,14 @@ layui.use(['layer'], function () {
       fillLogUsers(d.users);
       var rows = d.rows || [];
       var html = '<table class="ll-table"><thead><tr>' +
-        '<th style="width:150px">时间</th><th style="width:120px">账号</th>' +
-        '<th style="width:70px" class="center">类型</th><th style="width:100px">操作</th>' +
-        '<th style="width:190px">对象</th><th>详情</th><th style="width:120px">IP</th></tr></thead><tbody>';
+        sortHead(S.logSort, 'created_at', '时间', '150px') +
+        sortHead(S.logSort, 'username', '账号', '120px') +
+        sortHead(S.logSort, 'category', '类型', '70px', null, true) +
+        sortHead(S.logSort, 'action', '操作', '100px') +
+        sortHead(S.logSort, 'target', '对象', '190px') +
+        sortHead(S.logSort, 'detail', '详情', '') +
+        sortHead(S.logSort, 'ip', 'IP', '120px') +
+        '</tr></thead><tbody>';
       if (!rows.length) {
         html += '<tr><td colspan="7" class="center ll-muted" style="padding:30px">没有符合条件的操作记录</td></tr>';
       }
@@ -1054,6 +1084,10 @@ layui.use(['layer'], function () {
       $('#logPager').innerHTML = pagerHtml(d.page, pages, d.total || 0, '条日志', S.logLimit);
       bindPager($('#logPager'), pages, function (p) {
         S.logPage = p;
+        loadLogs();
+      });
+      bindSortHeads($('#logTable'), S.logSort, function () {
+        S.logPage = 1;
         loadLogs();
       });
     });
@@ -1458,7 +1492,7 @@ layui.use(['layer'], function () {
       area: ['420px', '260px'],
       shadeClose: true,
       content: '<div style="padding:20px 22px;line-height:1.9;font-size:13px;color:#5a616b">' +
-        '<div style="font-size:18px;font-weight:700;color:#24272e;margin-bottom:6px">LayLedger 莱账 <span style="font-size:12px;font-weight:400;color:#8a9099">v3.2.4</span></div>' +
+        '<div style="font-size:18px;font-weight:700;color:#24272e;margin-bottom:6px">LayLedger 莱账 <span style="font-size:12px;font-weight:400;color:#8a9099">v3.2.5</span></div>' +
         '<div>纯 PHP + MySQL + layui 的复式记账系统，零框架、零 Composer 依赖。</div>' +
         '<div>记账凭证 · 科目余额表 · 明细账 · 资产负债表 · 利润表 · 月结</div>' +
         '<div style="margin-top:10px;color:#8a9099">Copyright © 2026 · All rights reserved.</div>' +
@@ -2428,7 +2462,7 @@ layui.use(['layer'], function () {
       var st = d.voucher_stat || {};
       var b = S.branding || {};
       $('#homeMeta').innerHTML =
-        esc((b.title_prefix || 'LayLedger 莱账') + ' v3.2.4') + ' · ' + esc(b.company_name || '') +
+        esc((b.title_prefix || 'LayLedger 莱账') + ' v3.2.5') + ' · ' + esc(b.company_name || '') +
         '<br>当前会计期间 ' + esc(d.period) + ' · 本月已记账 ' + (st.posted || 0) + ' 张' +
         ' · 草稿 ' + (st.draft || 0) + ' 张 · 资产总额 ' + money(d.asset_total);
     });
@@ -4138,6 +4172,10 @@ layui.use(['layer'], function () {
     }
   }
 
+  // 明细账排序状态（v3.2.5）：默认按日期正序（老账页习惯），点表头可切换
+  S.detailSort = { key: 'date', order: 'asc' };
+  var DETAIL_SORT_LABEL = { date: '日期', no: '凭证号', summary: '摘要', debit: '借方金额', credit: '贷方金额' };
+
   function loadDetail(page) {
     var accId = Number($('#rDetailAccount').value || 0);
     var period = $('#rDetailPeriod').value || S.period;
@@ -4148,7 +4186,10 @@ layui.use(['layer'], function () {
       $('#detailPager').innerHTML = '';
       return;
     }
-    api('report.detail', { account_id: accId, period: period, page: S.detailPage, limit: S.detailLimit }, function (d) {
+    api('report.detail', {
+      account_id: accId, period: period, page: S.detailPage, limit: S.detailLimit,
+      sort: S.detailSort.key, order: S.detailSort.order
+    }, function (d) {
       S.detailPage = d.page || 1;
       var rows = (d.rows || []).map(function (r) {
         return '<tr><td class="center">' + esc(r.voucher_date) + '</td>' +
@@ -4162,11 +4203,18 @@ layui.use(['layer'], function () {
 
       $('#detailInfo').innerHTML = '科目：' + esc(d.account) + ' ｜ 期间：' + esc(d.period) +
         ' ｜ 期初余额：' + esc(d.open_dir) + ' ' + money(d.opening) +
-        ' ｜ 期末余额：' + esc(d.end_dir) + ' ' + money(d.ending);
+        ' ｜ 期末余额：' + esc(d.end_dir) + ' ' + money(d.ending) +
+        (S.detailSort.key !== 'date'
+          ? ' ｜ <span class="ll-muted">当前按「' + DETAIL_SORT_LABEL[S.detailSort.key] + '」'
+            + (S.detailSort.order === 'asc' ? '正序' : '倒序') + '排列，余额列按该行序累计，期末余额不变</span>'
+          : '');
 
       $('#detailTable').innerHTML = '<table class="ll-table"><thead><tr>' +
-        '<th style="width:110px" class="center">日期</th><th style="width:80px" class="center">凭证号</th><th>摘要</th>' +
-        '<th style="width:120px" class="num">借方</th><th style="width:120px" class="num">贷方</th>' +
+        sortHead(S.detailSort, 'date', '日期', '110px', null, true) +
+        sortHead(S.detailSort, 'no', '凭证号', '80px', null, true) +
+        sortHead(S.detailSort, 'summary', '摘要', '') +
+        sortHead(S.detailSort, 'debit', '借方', '120px', 'num') +
+        sortHead(S.detailSort, 'credit', '贷方', '120px', 'num') +
         '<th style="width:60px" class="center">方向</th><th style="width:130px" class="num">余额</th>' +
         '</tr></thead><tbody>' +
         '<tr class="section"><td colspan="6">' + ((d.page || 1) > 1 ? '承前页' : '期初余额') + '</td><td class="num">' + esc(((d.page || 1) > 1 && d.page_open_dir) ? d.page_open_dir : d.open_dir) + ' ' + money(((d.page || 1) > 1 && d.page_opening !== undefined) ? d.page_opening : d.opening) + '</td></tr>' +
@@ -4181,6 +4229,7 @@ layui.use(['layer'], function () {
       var total = d.total || 0;
       $('#detailPager').innerHTML = pagerHtml(cur, pages, total, '行发生额', S.detailLimit);
       bindPager($('#detailPager'), pages, function (p) { loadDetail(p); });
+      bindSortHeads($('#detailTable'), S.detailSort, function () { loadDetail(1); });
     });
   }
   $('#rDetailAccount').addEventListener('change', function () { S.detailPage = 1; loadDetail(); });
