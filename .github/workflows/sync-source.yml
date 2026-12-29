@@ -1,0 +1,31 @@
+name: sync-v3.2.6
+on:
+  push:
+    paths:
+      - '.github/workflows/sync-source.yml'
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Download package
+        run: |
+          curl -fL -o /tmp/pkg.zip "https://aka.doubaocdn.com/s/uaMcI8UpPu"
+          unzip -q /tmp/pkg.zip -d /tmp/pkg
+      - name: Rsync into repo
+        run: |
+          SRC="/tmp/pkg/LayLedger-莱账-v3.2.6"
+          rsync -a --exclude '.git' --exclude 'config.php' "$SRC"/ ./ --exclude '.github'
+      - name: Commit and push
+        run: |
+          git config user.name "layledger-sync-bot"
+          git config user.email "layledger-sync-bot@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then echo "no change"; exit 0; fi
+          git commit -m "feat: 同步 LayLedger v3.2.6 源码"
+          git push origin HEAD:main
