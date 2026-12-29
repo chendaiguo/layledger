@@ -26,6 +26,25 @@ try {
 } catch (Throwable $e) {
     // 未安装数据库时保持默认开启
 }
+// 登录页页脚：备案号、公司名、版权文案（登录前就要能看到，所以这里直接取系统设置渲染）
+$icpNo       = '';
+$policeNo    = '';
+$companyName = '';
+$copyrightTx = '';
+try {
+    $icpNo       = trim(opt_get('icp_no', ''));
+    $policeNo    = trim(opt_get('police_no', ''));
+    $companyName = trim(opt_get('company_name', ''));
+    $copyrightTx = trim(opt_get('copyright_text', ''));
+} catch (Throwable $e) {
+    // 未安装数据库时留空，页脚只显示版权行
+}
+$policeCode  = preg_match('/\d{8,}/', $policeNo, $m) ? $m[0] : '';
+$policeHref  = 'https://beian.mps.gov.cn/#/query/webSearch' . ($policeCode !== '' ? '?code=' . $policeCode : '');
+$hasBeian    = ($icpNo !== '' || $policeNo !== '');
+$companyShow = $companyName !== '' ? $companyName : '示例有限公司';
+$icpTip      = '在工信部备案系统查询：' . $icpNo;
+$policeTip   = '在公安部备案查询平台查看：' . $policeNo;
 ?>
 <!DOCTYPE html>
 <html lang="zh-CN">
@@ -34,12 +53,13 @@ try {
 <title><?= htmlspecialchars($titlePrefix, ENT_QUOTES, 'UTF-8') ?> · 复式记账系统</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="stylesheet" href="<?= $layuiCss ?>">
-<link rel="stylesheet" href="static/theme.css?v=38">
+<link rel="stylesheet" href="static/theme.css?v=39">
 </head>
 <body>
 
 <!-- 登录 -->
 <div class="ll-login" id="ll-login" data-captcha="<?= $loginCaptcha ? '1' : '0' ?>"<?= $me ? ' style="display:none"' : '' ?>>
+  <div class="ll-login-stage">
   <div class="ll-login-box">
     <div class="ll-login-brand">
       <b>LayLedger</b><span>莱账 · 复式记账</span>
@@ -54,6 +74,23 @@ try {
       <label class="ll-remember"><input type="checkbox" id="loginRemember" checked><span>记住账号（只记账号，密码每次都要输入）</span></label>
       <button class="layui-btn layui-btn-fluid ll-btn-main" id="loginBtn">登 录</button>
       <div class="ll-tip">默认账号 admin / admin123<br>首次登录请改密，密码需 8 位以上且含三类字符</div>
+    </div>
+  </div>
+  </div>
+
+  <!-- 登录页页脚：备案信息（备案号留空时整行不显示），可在「系统设置」里改 -->
+  <div class="ll-login-foot" id="loginFoot">
+    <div class="ll-login-foot-line" id="lgBeian"<?= $hasBeian ? '' : ' style="display:none"' ?>>
+      <a id="lgIcp" href="https://beian.miit.gov.cn/" target="_blank" rel="noopener" title="<?= htmlspecialchars($icpTip, ENT_QUOTES, 'UTF-8') ?>"<?= $icpNo !== '' ? '' : ' style="display:none"' ?>><?= htmlspecialchars($icpNo, ENT_QUOTES, 'UTF-8') ?></a>
+      <span class="ll-login-foot-dot" id="lgSep"<?= ($icpNo !== '' && $policeNo !== '') ? '' : ' style="display:none"' ?>>·</span>
+      <a id="lgPolice" href="<?= htmlspecialchars($policeHref, ENT_QUOTES, 'UTF-8') ?>" target="_blank" rel="noopener" title="<?= htmlspecialchars($policeTip, ENT_QUOTES, 'UTF-8') ?>"<?= $policeNo !== '' ? '' : ' style="display:none"' ?>><?= htmlspecialchars($policeNo, ENT_QUOTES, 'UTF-8') ?></a>
+    </div>
+    <div class="ll-login-foot-line">
+      <span>Copyright © 2026 <b id="lgCompany"><?= htmlspecialchars($companyShow, ENT_QUOTES, 'UTF-8') ?></b></span>
+      <span class="ll-login-foot-dot">·</span>
+      <span id="lgCopyright"><?= htmlspecialchars($copyrightTx !== '' ? $copyrightTx : 'All rights reserved.', ENT_QUOTES, 'UTF-8') ?></span>
+      <span class="ll-login-foot-dot">·</span>
+      <span>Powered by LayLedger 莱账 v3.2.6</span>
     </div>
   </div>
 </div>
@@ -540,11 +577,11 @@ try {
               </div>
               <div class="ll-form-row">
                 <label>ICP 备案</label>
-                <input id="setIcp" class="layui-input ll-w320" placeholder="如 渝ICP备2026000000号-1，留空则不显示">
+                <input id="setIcp" class="layui-input ll-w320" placeholder="如 渝ICP备2026000000号-1，留空则页脚与登录页都不显示">
               </div>
               <div class="ll-form-row">
                 <label>公安备案</label>
-                <input id="setPolice" class="layui-input ll-w320" placeholder="如 渝公网安备50000000000000号，留空则不显示">
+                <input id="setPolice" class="layui-input ll-w320" placeholder="如 渝公网安备50000000000000号，留空则页脚与登录页都不显示">
               </div>
               <div class="ll-form-row">
                 <label>凭证号规则</label>
@@ -672,7 +709,7 @@ try {
       <span class="ll-foot-dot">·</span>
       <span id="footCopyright">All rights reserved.</span>
       <span class="ll-foot-dot">·</span>
-      <span>Powered by LayLedger 莱账 v3.2.5</span>
+      <span>Powered by LayLedger 莱账 v3.2.6</span>
       </div>
       <div class="ll-foot-line ll-foot-beian" id="footBeian" style="display:none">
       <a id="footIcp" href="https://beian.miit.gov.cn/" target="_blank" rel="noopener" style="display:none"></a>
@@ -746,6 +783,6 @@ try {
 </div>
 
 <script src="<?= $layuiJs ?>"></script>
-<script src="static/app.js?v=38"></script>
+<script src="static/app.js?v=39"></script>
 </body>
 </html>

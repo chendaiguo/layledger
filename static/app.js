@@ -1492,7 +1492,7 @@ layui.use(['layer'], function () {
       area: ['420px', '260px'],
       shadeClose: true,
       content: '<div style="padding:20px 22px;line-height:1.9;font-size:13px;color:#5a616b">' +
-        '<div style="font-size:18px;font-weight:700;color:#24272e;margin-bottom:6px">LayLedger 莱账 <span style="font-size:12px;font-weight:400;color:#8a9099">v3.2.5</span></div>' +
+        '<div style="font-size:18px;font-weight:700;color:#24272e;margin-bottom:6px">LayLedger 莱账 <span style="font-size:12px;font-weight:400;color:#8a9099">v3.2.6</span></div>' +
         '<div>纯 PHP + MySQL + layui 的复式记账系统，零框架、零 Composer 依赖。</div>' +
         '<div>记账凭证 · 科目余额表 · 明细账 · 资产负债表 · 利润表 · 月结</div>' +
         '<div style="margin-top:10px;color:#8a9099">Copyright © 2026 · All rights reserved.</div>' +
@@ -1681,6 +1681,28 @@ layui.use(['layer'], function () {
       polEl.style.display = 'inline';
     } else { polEl.style.display = 'none'; }
     wrap.style.display = (icp || police) ? 'flex' : 'none';
+
+    /* 登录页页脚同步（v3.2.6）：退出登录后回到登录页不刷页面，这里保证备案号/公司名是最新的 */
+    var lgWrap = $('#lgBeian'), lgIcp = $('#lgIcp'), lgPol = $('#lgPolice'), lgSep = $('#lgSep');
+    if (lgWrap && lgIcp && lgPol) {
+      if (icp) {
+        lgIcp.textContent = icp;
+        lgIcp.href = 'https://beian.miit.gov.cn/';
+        lgIcp.title = '在工信部备案系统查询：' + icp;
+        lgIcp.style.display = 'inline';
+      } else { lgIcp.style.display = 'none'; }
+      if (police) {
+        var lgCode = (police.match(/\d{8,}/) || [''])[0];
+        lgPol.textContent = police;
+        lgPol.href = 'https://beian.mps.gov.cn/#/query/webSearch' + (lgCode ? '?code=' + lgCode : '');
+        lgPol.title = '在公安部备案查询平台查看：' + police;
+        lgPol.style.display = 'inline';
+      } else { lgPol.style.display = 'none'; }
+      if (lgSep) lgSep.style.display = (icp && police) ? 'inline' : 'none';
+      lgWrap.style.display = (icp || police) ? 'flex' : 'none';
+      if ($('#lgCompany')) $('#lgCompany').textContent = d.company_name || '示例有限公司';
+      if ($('#lgCopyright')) $('#lgCopyright').textContent = (d.copyright_text || '').trim() || 'All rights reserved.';
+    }
 
     S.branding = {
       title_prefix: prefix,
@@ -2462,7 +2484,7 @@ layui.use(['layer'], function () {
       var st = d.voucher_stat || {};
       var b = S.branding || {};
       $('#homeMeta').innerHTML =
-        esc((b.title_prefix || 'LayLedger 莱账') + ' v3.2.5') + ' · ' + esc(b.company_name || '') +
+        esc((b.title_prefix || 'LayLedger 莱账') + ' v3.2.6') + ' · ' + esc(b.company_name || '') +
         '<br>当前会计期间 ' + esc(d.period) + ' · 本月已记账 ' + (st.posted || 0) + ' 张' +
         ' · 草稿 ' + (st.draft || 0) + ' 张 · 资产总额 ' + money(d.asset_total);
     });
