@@ -1,0 +1,20 @@
+name: probe-ubuntu22
+on:
+  push:
+    paths:
+      - '.github/workflows/probe22.yml'
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  probe:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          git config user.name "layledger-sync-bot"
+          git config user.email "layledger-sync-bot@users.noreply.github.com"
+          date -u > .probe22
+          git add .probe22
+          git commit -m "chore: probe22 ok"
+          git push origin HEAD:main
