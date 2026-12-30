@@ -56,10 +56,10 @@ jobs:
           set -euo pipefail
           SRC=$(find /tmp/src -mindepth 1 -maxdepth 1 -type d | head -1)
           echo "源目录: $SRC"
-          ls "$SRC" | head -20
           rsync -a --exclude '.git' --exclude 'config.php' "$SRC/" ./
-          git status --short | head -40
-          echo "变更文件数: $(git status --porcelain | wc -l)"
+          git status --porcelain > /tmp/st.txt || true
+          sed -n '1,40p' /tmp/st.txt
+          echo "变更文件数: $(wc -l < /tmp/st.txt)"
 
       - name: 提交并推送
         run: |
