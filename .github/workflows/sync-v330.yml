@@ -1,0 +1,80 @@
+name: sync-layledger-v330
+
+# 一次性工作流：拉取 v3.3.0 安装包覆盖仓库并提交
+on:
+  push:
+    paths:
+      - '.github/workflows/sync-v330.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出
+        uses: actions/checkout@v4
+
+      - name: 触发探针（先推一个标记文件，便于确认工作流真的跑了）
+        run: |
+          git config user.name "layledger-sync-bot"
+          git config user.email "layledger-sync-bot@users.noreply.github.com"
+          date -u +"%Y-%m-%dT%H:%M:%SZ" > .sync-ping
+          git add .sync-ping
+          git commit -m "chore: 同步工作流已触发（v3.3.0）"
+          git push origin HEAD:main
+
+      - name: 下载安装包
+        run: |
+          curl -L --retry 3 --retry-delay 2 -o /tmp/ll.zip "https://aka.doubaocdn.com/s/RmQFpsUCzK"
+          ls -l /tmp/ll.zip
+          stat -c%s /tmp/ll.zip
+
+      - name: 解压
+        run: |
+          python3 - <<'PY'
+          import os, zipfile
+          src = '/tmp/src'
+          with zipfile.ZipFile('/tmp/ll.zip') as z:
+              for info in z.infolist():
+                  name = info.filename
+                  if not (info.flag_bits & 0x800):
+                      try:
+                          name = name.encode('cp437').decode('utf-8')
+                      except Exception:
+                          pass
+                  target = os.path.join(src, name)
+                  if name.endswith('/'):
+                      os.makedirs(target, exist_ok=True)
+                      continue
+                  d = os.path.dirname(target)
+                  if d:
+                      os.makedirs(d, exist_ok=True)
+                  with z.open(info) as f, open(target, 'wb') as out:
+                      out.write(f.read())
+          print('解压完成')
+          PY
+          ls /tmp/src
+
+      - name: 覆盖面
+        run: |
+          SRC=$(find /tmp/src -mindepth 1 -maxdepth 1 -type d | head -1)
+          echo "源目录: $SRC"
+          rsync -a --exclude '.git' --exclude 'config.php' "$SRC/" ./
+          git status --porcelain > /tmp/st.txt || true
+          sed -n '1,30p' /tmp/st.txt
+          wc -l < /tmp/st.txt
+
+      - name: 提交并推送
+        run: |
+          git config user.name "layledger-sync-bot"
+          git config user.email "layledger-sync-bot@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "no changes"
+            exit 0
+          fi
+          git commit -m "feat: 同步 LayLedger v3.3.0 源码（动态口令扫码绑定）"
+          git push origin HEAD:main
