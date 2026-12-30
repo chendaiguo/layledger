@@ -1,0 +1,75 @@
+name: sync-layledger-source
+
+# 一次性工作流：下载 v3.3.0 安装包 -> 解压 -> 覆盖仓库 -> 提交推送
+# 同步完成后由本机删除本文件，保持仓库干净
+on:
+  push:
+    paths:
+      - '.github/workflows/sync-source.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出仓库
+        uses: actions/checkout@v4
+
+      - name: 下载 v3.3.0 安装包
+        run: |
+          set -euo pipefail
+          curl -L --retry 3 --retry-delay 2 -o /tmp/layledger.zip "https://aka.doubaocdn.com/s/RmQFpsUCzK"
+          ls -l /tmp/layledger.zip
+          SIZE=$(stat -c%s /tmp/layledger.zip)
+          echo "下载大小: $SIZE"
+          if [ "$SIZE" -lt 1000000 ]; then echo "下载内容太小，疑似不是安装包，终止"; head -c 300 /tmp/layledger.zip; exit 1; fi
+
+      - name: 解压（按 UTF-8 还原中文文件名）
+        run: |
+          python3 - <<'PY'
+          import os, zipfile
+          src = '/tmp/src'
+          with zipfile.ZipFile('/tmp/layledger.zip') as z:
+              for info in z.infolist():
+                  name = info.filename
+                  if not (info.flag_bits & 0x800):
+                      try:
+                          name = name.encode('cp437').decode('utf-8')
+                      except Exception:
+                          pass
+                  target = os.path.join(src, name)
+                  if name.endswith('/'):
+                      os.makedirs(target, exist_ok=True)
+                      continue
+                  os.makedirs(os.path.dirname(target), exist_ok=True)
+                  with z.open(info) as f, open(target, 'wb') as out:
+                      out.write(f.read())
+          print('解压完成')
+          PY
+          ls /tmp/src
+
+      - name: 覆盖仓库目录
+        run: |
+          set -euo pipefail
+          SRC=$(find /tmp/src -mindepth 1 -maxdepth 1 -type d | head -1)
+          echo "源目录: $SRC"
+          ls "$SRC" | head -20
+          rsync -a --exclude '.git' --exclude 'config.php' "$SRC/" ./
+          git status --short | head -40
+          echo "变更文件数: $(git status --porcelain | wc -l)"
+
+      - name: 提交并推送
+        run: |
+          set -euo pipefail
+          git config user.name "layledger-sync-bot"
+          git config user.email "layledger-sync-bot@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "工作区无变更，跳过提交"
+            exit 0
+          fi
+          git commit -m "feat: 同步 LayLedger v3.3.0 源码（动态口令扫码绑定）"
+          git push origin HEAD:main
